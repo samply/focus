@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
 use chrono::NaiveDate;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use uuid::Uuid;
 
@@ -400,7 +400,7 @@ pub fn generate(e: &Expression, mapping: &Mapping) -> Result<(Value, Value), Err
     Ok((library, measure))
 }
 
-#[derive(Serialize, Default)]
+#[derive(Serialize, Deserialize, Default)]
 pub struct Response {
     pub counts: BTreeMap<String, u64>,
     pub stratifiers: BTreeMap<String, BTreeMap<String, u64>>,

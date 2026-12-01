@@ -190,6 +190,10 @@ struct CliArgs {
     /// Max number of attempts to connect to the database
     #[clap(long, env, value_parser, default_value = "8")]
     max_db_attempts: u32,
+
+    /// Forward site protocol queries to {SITE_PROTOCOL_URL}/site-protocol/{project} instead of running them as CQL
+    #[clap(long, env, value_parser)]
+    site_protocol_url: Option<Url>,
 }
 
 pub(crate) struct Config {
@@ -223,6 +227,7 @@ pub(crate) struct Config {
     pub exporter_api_key: Option<String>,
     pub postgres_connection_string: Option<String>,
     pub max_db_attempts: u32,
+    pub site_protocol_url: Option<Url>,
 }
 
 impl Config {
@@ -275,6 +280,7 @@ impl Config {
             exporter_api_key: cli_args.exporter_api_key,
             postgres_connection_string: cli_args.postgres_connection_string,
             max_db_attempts: cli_args.max_db_attempts,
+            site_protocol_url: cli_args.site_protocol_url,
             client,
         };
         Ok(config)

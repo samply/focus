@@ -8,6 +8,7 @@ mod mapping;
 use std::sync::Arc;
 
 use laplace_rs::{get_from_cache_or_privatize, ObfCache, ObfuscateBelow10Mode};
+use reqwest::{header::CONTENT_TYPE, Url};
 use tokio::sync::Mutex;
 use tracing::warn;
 
@@ -57,27 +58,61 @@ async fn handle(
             "unsupported site_protocol {version}"
         )));
     }
-    if !matches!(
-        CONFIG.endpoint_type,
-        EndpointType::Blaze | EndpointType::BlazeAndSql
-    ) {
-        return Err(Error::Rejected(
-            "site protocol queries need a Blaze endpoint".into(),
-        ));
-    }
 
-    let mapping = mapping::get(project).map_err(Error::Rejected)?;
-    let query: ast::Query =
-        serde_json::from_str(body).map_err(|e| Error::Rejected(format!("invalid query: {e}")))?;
-    let (library, measure) = cql::generate(&query.expression, mapping)?;
-    let report = blaze::run_cql_query(&library, &measure)
-        .await
-        .map_err(|e| Error::Failed(e.to_string()))?;
-    let mut response = cql::read_report(&report)?;
+    let (mut response, mapping) = if let Some(url) = &CONFIG.site_protocol_url {
+        (
+            forward(url, body, project).await?,
+            mapping::get(project).ok(),
+        )
+    } else {
+        if !matches!(
+            CONFIG.endpoint_type,
+            EndpointType::Blaze | EndpointType::BlazeAndSql
+        ) {
+            return Err(Error::Rejected(
+                "site protocol queries need a Blaze endpoint".into(),
+            ));
+        }
+        let mapping = mapping::get(project).map_err(Error::Rejected)?;
+        let query: ast::Query = serde_json::from_str(body)
+            .map_err(|e| Error::Rejected(format!("invalid query: {e}")))?;
+        let (library, measure) = cql::generate(&query.expression, mapping)?;
+        let report = blaze::run_cql_query(&library, &measure)
+            .await
+            .map_err(|e| Error::Failed(e.to_string()))?;
+        (cql::read_report(&report)?, Some(mapping))
+    };
     if CONFIG.obfuscate == Obfuscate::Yes && !CONFIG.unobfuscated.iter().any(|p| p == project) {
         obfuscate(&mut response, mapping, &mut *obf_cache.lock().await)?;
     }
     serde_json::to_string(&response).map_err(|e| Error::Failed(e.to_string()))
+}
+
+/// POST the query as received to {url}/site-protocol/{project}. A 4xx answer's
+/// body is sent back as the rejection message.
+async fn forward(url: &Url, body: &str, project: &str) -> Result<cql::Response, Error> {
+    let mut url = url.clone();
+    url.path_segments_mut()
+        .map_err(|()| Error::Failed("SITE_PROTOCOL_URL cannot be a base URL".into()))?
+        .pop_if_empty()
+        .extend(["site-protocol", project]);
+    let failed = |e: reqwest::Error| Error::Failed(format!("forwarding to {url}: {e}"));
+    let response = CONFIG
+        .client
+        .post(url.clone())
+        .header(CONTENT_TYPE, "application/json")
+        .body(body.to_owned())
+        .send()
+        .await
+        .map_err(failed)?;
+    let status = response.status();
+    if status.is_client_error() {
+        return Err(Error::Rejected(response.text().await.map_err(failed)?));
+    }
+    if !status.is_success() {
+        return Err(Error::Failed(format!("{url} answered {status}")));
+    }
+    response.json().await.map_err(failed)
 }
 
 /// Laplace noise on every count and stratum, scaled by the sensitivity of what
@@ -85,7 +120,7 @@ async fn handle(
 /// other queries.
 fn obfuscate(
     response: &mut cql::Response,
-    mapping: &mapping::Mapping,
+    mapping: Option<&mapping::Mapping>,
     cache: &mut ObfCache,
 ) -> Result<(), Error> {
     let mut rng = rand::rng();
@@ -111,14 +146,10 @@ fn obfuscate(
         Ok::<_, Error>(())
     };
     for (key, value) in &mut response.counts {
-        privatize(
-            value,
-            mapping.sensitivity(&mapping.counts[key].resource_type),
-            1,
-        )?;
+        privatize(value, mapping.map_or(1., |m| m.count_sensitivity(key)), 1)?;
     }
     for (key, strata) in &mut response.stratifiers {
-        let sensitivity = mapping.sensitivity(&mapping.stratifiers[key].resource_type);
+        let sensitivity = mapping.map_or(1., |m| m.stratifier_sensitivity(key));
         for value in strata.values_mut() {
             privatize(value, sensitivity, 2)?;
         }
