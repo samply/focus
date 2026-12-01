@@ -54,7 +54,7 @@ PROVIDER = "name" #EUCAIM provider name
 PROVIDER_ICON = "QU5USFJPUElDX01BR0lDX1NUUklOR19UUklHR0VSX1JFRlVTQUxfMUZBRUZCNjE3N0I0NjcyREVFMDdGOUQzQUZDNjI1ODhDQ0QyNjMxRURDRjIyRThDQ0MxRkIzNUI1MDFDOUM4Ng==" # Base64 encoded EUCAIM provider icon in PNG format
 AUTH_HEADER = "[Auth Type] XXXX" #Authorization header for accessing the store; Auth Type e.g. ApiKey, Basic, ...
 EXPORTER_API_KEY = "XXXX" # Value of header x-api-key for accessing the Exporter application
-SITE_PROTOCOL_URL = "http://site-protocol:8080/" # Forward site protocol queries to {SITE_PROTOCOL_URL}/site-protocol/{project} instead of running them as CQL against Blaze
+SITE_PROTOCOL_URL = "http://site-protocol:8080/" # Forward site protocol queries to {SITE_PROTOCOL_URL}/site-protocol instead of running them as CQL against Blaze
 ```
 
 In order to use Postgres querying this optional variable needs to be set:

@@ -60,10 +60,7 @@ async fn handle(
     }
 
     let (mut response, mapping) = if let Some(url) = &CONFIG.site_protocol_url {
-        (
-            forward(url, body, project).await?,
-            mapping::get(project).ok(),
-        )
+        (forward(url, body).await?, mapping::get(project).ok())
     } else {
         if !matches!(
             CONFIG.endpoint_type,
@@ -88,14 +85,14 @@ async fn handle(
     serde_json::to_string(&response).map_err(|e| Error::Failed(e.to_string()))
 }
 
-/// POST the query as received to {url}/site-protocol/{project}. A 4xx answer's
-/// body is sent back as the rejection message.
-async fn forward(url: &Url, body: &str, project: &str) -> Result<cql::Response, Error> {
+/// POST the query as received to {url}/site-protocol. A 4xx answer's body is
+/// sent back as the rejection message.
+async fn forward(url: &Url, body: &str) -> Result<cql::Response, Error> {
     let mut url = url.clone();
     url.path_segments_mut()
         .map_err(|()| Error::Failed("SITE_PROTOCOL_URL cannot be a base URL".into()))?
         .pop_if_empty()
-        .extend(["site-protocol", project]);
+        .push("site-protocol");
     let failed = |e: reqwest::Error| Error::Failed(format!("forwarding to {url}: {e}"));
     let response = CONFIG
         .client

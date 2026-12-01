@@ -191,7 +191,7 @@ struct CliArgs {
     #[clap(long, env, value_parser, default_value = "8")]
     max_db_attempts: u32,
 
-    /// Forward site protocol queries to {SITE_PROTOCOL_URL}/site-protocol/{project} instead of running them as CQL
+    /// Forward site protocol queries to {SITE_PROTOCOL_URL}/site-protocol instead of running them as CQL
     #[clap(long, env, value_parser)]
     site_protocol_url: Option<Url>,
 }
