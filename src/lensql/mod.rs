@@ -1,4 +1,4 @@
-// Site protocol queries: an AST in, counts out. Used by lens3 explorers.
+// LensQL queries: an AST in, counts out. Used by lens3 explorers.
 // What a project may query lives in mappings/<project>.yaml.
 
 mod ast;
@@ -29,7 +29,7 @@ pub enum Error {
 pub async fn run(
     task: &BeamTask,
     project: &str,
-    version: u32,
+    version: u8,
     obf_cache: Arc<Mutex<ObfCache>>,
 ) -> BeamResult {
     let from = CONFIG.beam_app_id_long.clone();
@@ -37,11 +37,11 @@ pub async fn run(
     match handle(&task.body, project, version, obf_cache).await {
         Ok(body) => beam_result::succeeded(from, to, task.id, body),
         Err(Error::Rejected(message)) => {
-            warn!("Rejected site protocol query: {message}");
+            warn!("Rejected LensQL query: {message}");
             beam_result::perm_failed(from, to, task.id, message)
         }
         Err(Error::Failed(message)) => {
-            warn!("Failed to execute site protocol query: {message}");
+            warn!("Failed to execute LensQL query: {message}");
             beam_result::perm_failed(from, to, task.id, "Failed to execute query.".into())
         }
     }
@@ -50,24 +50,27 @@ pub async fn run(
 async fn handle(
     body: &str,
     project: &str,
-    version: u32,
+    version: u8,
     obf_cache: Arc<Mutex<ObfCache>>,
 ) -> Result<String, Error> {
     if version != 1 {
         return Err(Error::Rejected(format!(
-            "unsupported site_protocol {version}"
+            "unsupported LensQL version {version}"
         )));
     }
 
-    let (mut response, mapping) = if let Some(url) = &CONFIG.site_protocol_url {
-        (forward(url, body).await?, mapping::get(project).ok())
+    let (mut response, mapping) = if CONFIG.endpoint_type == EndpointType::LensqlPassthrough {
+        (
+            forward(&CONFIG.endpoint_url, body).await?,
+            mapping::get(project).ok(),
+        )
     } else {
         if !matches!(
             CONFIG.endpoint_type,
             EndpointType::Blaze | EndpointType::BlazeAndSql
         ) {
             return Err(Error::Rejected(
-                "site protocol queries need a Blaze endpoint".into(),
+                "LensQL queries need a Blaze endpoint".into(),
             ));
         }
         let mapping = mapping::get(project).map_err(Error::Rejected)?;
@@ -85,14 +88,9 @@ async fn handle(
     serde_json::to_string(&response).map_err(|e| Error::Failed(e.to_string()))
 }
 
-/// POST the query as received to {url}/site-protocol. A 4xx answer's body is
-/// sent back as the rejection message.
+/// POST the query as received to `url`. A 4xx answer's body is sent back as the
+/// rejection message.
 async fn forward(url: &Url, body: &str) -> Result<cql::Response, Error> {
-    let mut url = url.clone();
-    url.path_segments_mut()
-        .map_err(|()| Error::Failed("SITE_PROTOCOL_URL cannot be a base URL".into()))?
-        .pop_if_empty()
-        .push("site-protocol");
     let failed = |e: reqwest::Error| Error::Failed(format!("forwarding to {url}: {e}"));
     let response = CONFIG
         .client

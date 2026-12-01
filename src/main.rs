@@ -13,10 +13,10 @@ mod exporter;
 mod flavours;
 mod graceful_shutdown;
 mod intermediate_rep;
+mod lensql;
 mod logger;
 mod mr;
 mod organization;
-mod site_protocol;
 mod task_processing;
 mod transformed;
 mod util;
@@ -69,7 +69,7 @@ struct Metadata {
     task_type: Option<exporter::TaskType>,
     #[serde(default)]
     transform: Transform,
-    site_protocol: Option<u32>,
+    lensql_version: Option<u8>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -226,9 +226,10 @@ async fn main_loop() -> ExitCode {
     };
     let endpoint_service_available: fn() -> BoxFuture<'static, bool> = match CONFIG.endpoint_type {
         EndpointType::Blaze => || blaze::check_availability().boxed(),
-        EndpointType::Omop | EndpointType::EucaimApi | EndpointType::EucaimBeacon => {
-            || async { true }.boxed()
-        } // TODO health check
+        EndpointType::Omop
+        | EndpointType::EucaimApi
+        | EndpointType::EucaimBeacon
+        | EndpointType::LensqlPassthrough => || async { true }.boxed(), // TODO health check
         EndpointType::EucaimSql => || async { true }.boxed(),
         EndpointType::BlazeAndSql => || blaze::check_availability().boxed(),
         EndpointType::Sql => || async { true }.boxed(),
@@ -288,7 +289,7 @@ async fn process_task(
         project: "default_obfuscation".to_string(),
         task_type: None,
         transform: Transform::None,
-        site_protocol: None,
+        lensql_version: None,
     });
 
     debug!("{:?}", &metadata);
@@ -308,8 +309,8 @@ async fn process_task(
         let mut body = task.body.clone();
         return run_exporter_query(task, &mut body, task_type).await;
     }
-    if let Some(version) = metadata.site_protocol {
-        return Ok(site_protocol::run(task, &metadata.project, version, obf_cache).await);
+    if let Some(version) = metadata.lensql_version {
+        return Ok(lensql::run(task, &metadata.project, version, obf_cache).await);
     }
 
     match CONFIG.endpoint_type {
@@ -429,6 +430,9 @@ async fn process_task(
                 ))
             }
         }
+        EndpointType::LensqlPassthrough => Err(FocusError::QueryNotAllowed(
+            "this site answers LensQL queries only".into(),
+        )),
         EndpointType::Omop => {
             let decoded = util::base64_decode(&task.body)?;
             let intermediate_rep_query: intermediate_rep::IntermediateRepQuery =
@@ -979,7 +983,7 @@ mod test {
             project: "default_obfuscation".to_string(),
             task_type: None,
             transform: Transform::None,
-            site_protocol: None,
+            lensql_version: None,
         });
 
         assert_eq!(metadata.task_type, None);
