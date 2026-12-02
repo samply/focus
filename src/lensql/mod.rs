@@ -59,11 +59,13 @@ async fn handle(
         )));
     }
 
-    let (mut response, mapping) = if CONFIG.endpoint_type == EndpointType::LensqlPassthrough {
-        (
-            forward(&CONFIG.endpoint_url, body).await?,
-            mapping::get(project).ok(),
-        )
+    let response = if CONFIG.endpoint_type == EndpointType::LensqlPassthrough {
+        assert_eq!(
+            CONFIG.obfuscate,
+            Obfuscate::No,
+            "LensqlPassthrough does not support obfuscation"
+        );
+        forward(&CONFIG.endpoint_url, body).await?
     } else {
         if !matches!(
             CONFIG.endpoint_type,
@@ -80,11 +82,12 @@ async fn handle(
         let report = blaze::run_cql_query(&library, &measure)
             .await
             .map_err(|e| Error::Failed(e.to_string()))?;
-        (cql::read_report(&report)?, Some(mapping))
+        let mut response = cql::read_report(&report)?;
+        if CONFIG.obfuscate == Obfuscate::Yes && !CONFIG.unobfuscated.iter().any(|p| p == project) {
+            obfuscate(&mut response, mapping, &mut *obf_cache.lock().await)?;
+        }
+        response
     };
-    if CONFIG.obfuscate == Obfuscate::Yes && !CONFIG.unobfuscated.iter().any(|p| p == project) {
-        obfuscate(&mut response, mapping, &mut *obf_cache.lock().await)?;
-    }
     serde_json::to_string(&response).map_err(|e| Error::Failed(e.to_string()))
 }
 
@@ -115,7 +118,7 @@ async fn forward(url: &Url, body: &str) -> Result<cql::Response, Error> {
 /// other queries.
 fn obfuscate(
     response: &mut cql::Response,
-    mapping: Option<&mapping::Mapping>,
+    mapping: &mapping::Mapping,
     cache: &mut ObfCache,
 ) -> Result<(), Error> {
     let mut rng = rand::rng();
@@ -141,10 +144,10 @@ fn obfuscate(
         Ok::<_, Error>(())
     };
     for (key, value) in &mut response.counts {
-        privatize(value, mapping.map_or(1., |m| m.count_sensitivity(key)), 1)?;
+        privatize(value, mapping.count_sensitivity(key), 1)?;
     }
     for (key, strata) in &mut response.stratifiers {
-        let sensitivity = mapping.map_or(1., |m| m.stratifier_sensitivity(key));
+        let sensitivity = mapping.stratifier_sensitivity(key);
         for value in strata.values_mut() {
             privatize(value, sensitivity, 2)?;
         }

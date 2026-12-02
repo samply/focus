@@ -239,9 +239,14 @@ impl Config {
                     e
                 ))
             })?;
+        if cli_args.endpoint_type == EndpointType::LensqlPassthrough
+            && cli_args.obfuscate != Obfuscate::No
+        {
+            return Err(FocusError::ConfigurationError(
+                "`lensql_passthrough` endpoint type does not support obfuscation.".to_string(),
+            ));
+        }
         let client = prepare_reqwest_client(&tls_ca_certificates)?;
-        dbg!(cli_args.endpoint_url.clone());
-        dbg!(cli_args.blaze_url.clone());
         let config = Config {
             beam_proxy_url: cli_args.beam_proxy_url,
             beam_app_id_long: AppId::new_unchecked(cli_args.beam_app_id_long),
