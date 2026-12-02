@@ -99,18 +99,12 @@ impl Mapping {
         self.sensitivity.get(resource_type).copied().unwrap_or(1.)
     }
 
-    /// 1 for counts the mapping doesn't define, e.g. from a forwarded query.
     pub fn count_sensitivity(&self, key: &str) -> f64 {
-        self.counts
-            .get(key)
-            .map_or(1., |c| self.sensitivity(&c.resource_type))
+        self.sensitivity(&self.counts[key].resource_type)
     }
 
-    /// 1 for stratifiers the mapping doesn't define, e.g. from a forwarded query.
     pub fn stratifier_sensitivity(&self, key: &str) -> f64 {
-        self.stratifiers
-            .get(key)
-            .map_or(1., |s| self.sensitivity(&s.resource_type))
+        self.sensitivity(&self.stratifiers[key].resource_type)
     }
 }
 
@@ -119,13 +113,5 @@ mod test {
     #[test]
     fn mappings_load() {
         std::sync::LazyLock::force(&super::MAPPINGS);
-    }
-
-    #[test]
-    fn unknown_keys_have_sensitivity_1() {
-        let mapping = super::get("dktk").unwrap();
-        assert_eq!(mapping.count_sensitivity("diagnoses"), 3.);
-        assert_eq!(mapping.count_sensitivity("unknown"), 1.);
-        assert_eq!(mapping.stratifier_sensitivity("unknown"), 1.);
     }
 }
