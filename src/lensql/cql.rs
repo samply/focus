@@ -440,15 +440,15 @@ mod test {
     use super::*;
     use crate::lensql::{ast::Query, mapping};
 
-    fn cql(query: &str) -> Result<String, Error> {
+    fn cql(project: &str, query: &str) -> Result<String, Error> {
         let query: Query = serde_json::from_str(query).unwrap();
-        let (library, _) = generate(&query.expression, mapping::get("dktk").unwrap())?;
+        let (library, _) = generate(&query.expression, mapping::get(project).unwrap())?;
         let data = library["content"][0]["data"].as_str().unwrap();
         Ok(String::from_utf8(BASE64.decode(data).unwrap()).unwrap())
     }
 
-    fn rejection(query: &str) -> String {
-        match cql(query) {
+    fn rejection(project: &str, query: &str) -> String {
+        match cql(project, query) {
             Err(Error::Rejected(message)) => message,
             _ => panic!("not rejected"),
         }
@@ -456,7 +456,9 @@ mod test {
 
     #[test]
     fn generates_temporal_chain() {
-        let cql = cql(r#"{"expression": {"kind": "and", "operands": [
+        let cql = cql(
+            "dktk",
+            r#"{"expression": {"kind": "and", "operands": [
             {"kind": "subject", "operand": {"kind": "values", "field": "gender", "values": ["female"]}},
             {"kind": "temporal",
              "first": {"kind": "exists", "scope": "diagnosis",
@@ -475,16 +477,20 @@ mod test {
 
     #[test]
     fn rejects_bad_queries() {
-        assert!(
-            rejection(r#"{"expression": {"kind": "exists", "scope": "nope"}}"#)
-                .contains("unknown scope")
-        );
         assert!(rejection(
+            "dktk",
+            r#"{"expression": {"kind": "exists", "scope": "nope"}}"#
+        )
+        .contains("unknown scope"));
+        assert!(rejection(
+            "dktk",
             r#"{"expression": {"kind": "subject", "operand": {"kind": "range", "field": "gender"}}}"#
         )
         .contains("not of type Range"));
+        // dhki's specimens have no date to relate
         assert!(rejection(
-            r#"{"expression": {"kind": "temporal", "first": {"kind": "exists", "scope": "tnm"},
+            "dhki",
+            r#"{"expression": {"kind": "temporal", "first": {"kind": "exists", "scope": "diagnosis"},
                 "steps": [{"operator": "then", "operand": {"kind": "exists", "scope": "specimen"}}]}}"#
         )
         .contains("temporal"));
