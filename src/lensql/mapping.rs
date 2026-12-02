@@ -98,6 +98,14 @@ impl Mapping {
     pub fn sensitivity(&self, resource_type: &str) -> f64 {
         self.sensitivity.get(resource_type).copied().unwrap_or(1.)
     }
+
+    pub fn count_sensitivity(&self, key: &str) -> f64 {
+        self.sensitivity(&self.counts[key].resource_type)
+    }
+
+    pub fn stratifier_sensitivity(&self, key: &str) -> f64 {
+        self.sensitivity(&self.stratifiers[key].resource_type)
+    }
 }
 
 #[cfg(test)]

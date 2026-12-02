@@ -1,4 +1,4 @@
-// Site protocol queries: an AST in, counts out. Used by lens3 explorers.
+// LensQL queries: an AST in, counts out. Used by lens3 explorers.
 // What a project may query lives in mappings/<project>.yaml.
 
 mod ast;
@@ -8,6 +8,7 @@ mod mapping;
 use std::sync::Arc;
 
 use laplace_rs::{get_from_cache_or_privatize, ObfCache, ObfuscateBelow10Mode};
+use reqwest::{header::CONTENT_TYPE, Url};
 use tokio::sync::Mutex;
 use tracing::warn;
 
@@ -28,7 +29,7 @@ pub enum Error {
 pub async fn run(
     task: &BeamTask,
     project: &str,
-    version: u32,
+    version: u8,
     obf_cache: Arc<Mutex<ObfCache>>,
 ) -> BeamResult {
     let from = CONFIG.beam_app_id_long.clone();
@@ -36,11 +37,11 @@ pub async fn run(
     match handle(&task.body, project, version, obf_cache).await {
         Ok(body) => beam_result::succeeded(from, to, task.id, body),
         Err(Error::Rejected(message)) => {
-            warn!("Rejected site protocol query: {message}");
+            warn!("Rejected LensQL query: {message}");
             beam_result::perm_failed(from, to, task.id, message)
         }
         Err(Error::Failed(message)) => {
-            warn!("Failed to execute site protocol query: {message}");
+            warn!("Failed to execute LensQL query: {message}");
             beam_result::perm_failed(from, to, task.id, "Failed to execute query.".into())
         }
     }
@@ -49,35 +50,67 @@ pub async fn run(
 async fn handle(
     body: &str,
     project: &str,
-    version: u32,
+    version: u8,
     obf_cache: Arc<Mutex<ObfCache>>,
 ) -> Result<String, Error> {
     if version != 1 {
         return Err(Error::Rejected(format!(
-            "unsupported site_protocol {version}"
+            "unsupported LensQL version {version}"
         )));
     }
-    if !matches!(
-        CONFIG.endpoint_type,
-        EndpointType::Blaze | EndpointType::BlazeAndSql
-    ) {
-        return Err(Error::Rejected(
-            "site protocol queries need a Blaze endpoint".into(),
-        ));
-    }
 
-    let mapping = mapping::get(project).map_err(Error::Rejected)?;
-    let query: ast::Query =
-        serde_json::from_str(body).map_err(|e| Error::Rejected(format!("invalid query: {e}")))?;
-    let (library, measure) = cql::generate(&query.expression, mapping)?;
-    let report = blaze::run_cql_query(&library, &measure)
-        .await
-        .map_err(|e| Error::Failed(e.to_string()))?;
-    let mut response = cql::read_report(&report)?;
-    if CONFIG.obfuscate == Obfuscate::Yes && !CONFIG.unobfuscated.iter().any(|p| p == project) {
-        obfuscate(&mut response, mapping, &mut *obf_cache.lock().await)?;
-    }
+    let response = if CONFIG.endpoint_type == EndpointType::LensqlPassthrough {
+        assert_eq!(
+            CONFIG.obfuscate,
+            Obfuscate::No,
+            "LensqlPassthrough does not support obfuscation"
+        );
+        forward(&CONFIG.endpoint_url, body).await?
+    } else {
+        if !matches!(
+            CONFIG.endpoint_type,
+            EndpointType::Blaze | EndpointType::BlazeAndSql
+        ) {
+            return Err(Error::Rejected(
+                "LensQL queries need a Blaze endpoint".into(),
+            ));
+        }
+        let mapping = mapping::get(project).map_err(Error::Rejected)?;
+        let query: ast::Query = serde_json::from_str(body)
+            .map_err(|e| Error::Rejected(format!("invalid query: {e}")))?;
+        let (library, measure) = cql::generate(&query.expression, mapping)?;
+        let report = blaze::run_cql_query(&library, &measure)
+            .await
+            .map_err(|e| Error::Failed(e.to_string()))?;
+        let mut response = cql::read_report(&report)?;
+        if CONFIG.obfuscate == Obfuscate::Yes && !CONFIG.unobfuscated.iter().any(|p| p == project) {
+            obfuscate(&mut response, mapping, &mut *obf_cache.lock().await)?;
+        }
+        response
+    };
     serde_json::to_string(&response).map_err(|e| Error::Failed(e.to_string()))
+}
+
+/// POST the query as received to `url`. A 4xx answer's body is sent back as the
+/// rejection message.
+async fn forward(url: &Url, body: &str) -> Result<cql::Response, Error> {
+    let failed = |e: reqwest::Error| Error::Failed(format!("forwarding to {url}: {e}"));
+    let response = CONFIG
+        .client
+        .post(url.clone())
+        .header(CONTENT_TYPE, "application/json")
+        .body(body.to_owned())
+        .send()
+        .await
+        .map_err(failed)?;
+    let status = response.status();
+    if status.is_client_error() {
+        return Err(Error::Rejected(response.text().await.map_err(failed)?));
+    }
+    if !status.is_success() {
+        return Err(Error::Failed(format!("{url} answered {status}")));
+    }
+    response.json().await.map_err(failed)
 }
 
 /// Laplace noise on every count and stratum, scaled by the sensitivity of what
@@ -111,14 +144,10 @@ fn obfuscate(
         Ok::<_, Error>(())
     };
     for (key, value) in &mut response.counts {
-        privatize(
-            value,
-            mapping.sensitivity(&mapping.counts[key].resource_type),
-            1,
-        )?;
+        privatize(value, mapping.count_sensitivity(key), 1)?;
     }
     for (key, strata) in &mut response.stratifiers {
-        let sensitivity = mapping.sensitivity(&mapping.stratifiers[key].resource_type);
+        let sensitivity = mapping.stratifier_sensitivity(key);
         for value in strata.values_mut() {
             privatize(value, sensitivity, 2)?;
         }
