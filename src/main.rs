@@ -13,6 +13,7 @@ mod exporter;
 mod flavours;
 mod graceful_shutdown;
 mod intermediate_rep;
+mod lensql;
 mod logger;
 mod mr;
 mod organization;
@@ -68,6 +69,7 @@ struct Metadata {
     task_type: Option<exporter::TaskType>,
     #[serde(default)]
     transform: Transform,
+    lensql_version: Option<u8>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -224,9 +226,10 @@ async fn main_loop() -> ExitCode {
     };
     let endpoint_service_available: fn() -> BoxFuture<'static, bool> = match CONFIG.endpoint_type {
         EndpointType::Blaze => || blaze::check_availability().boxed(),
-        EndpointType::Omop | EndpointType::EucaimApi | EndpointType::EucaimBeacon => {
-            || async { true }.boxed()
-        } // TODO health check
+        EndpointType::Omop
+        | EndpointType::EucaimApi
+        | EndpointType::EucaimBeacon
+        | EndpointType::LensqlPassthrough => || async { true }.boxed(), // TODO health check
         EndpointType::EucaimSql => || async { true }.boxed(),
         EndpointType::BlazeAndSql => || blaze::check_availability().boxed(),
         EndpointType::Sql => || async { true }.boxed(),
@@ -286,6 +289,7 @@ async fn process_task(
         project: "default_obfuscation".to_string(),
         task_type: None,
         transform: Transform::None,
+        lensql_version: None,
     });
 
     debug!("{:?}", &metadata);
@@ -304,6 +308,9 @@ async fn process_task(
         };
         let mut body = task.body.clone();
         return run_exporter_query(task, &mut body, task_type).await;
+    }
+    if let Some(version) = metadata.lensql_version {
+        return Ok(lensql::run(task, &metadata.project, version, obf_cache).await);
     }
 
     match CONFIG.endpoint_type {
@@ -423,6 +430,9 @@ async fn process_task(
                 ))
             }
         }
+        EndpointType::LensqlPassthrough => Err(FocusError::QueryNotAllowed(
+            "this site answers LensQL queries only".into(),
+        )),
         EndpointType::Omop => {
             let decoded = util::base64_decode(&task.body)?;
             let intermediate_rep_query: intermediate_rep::IntermediateRepQuery =
@@ -700,29 +710,41 @@ async fn run_cql_query(
     };
 
     // Organization FHIR IDs need to be replaced with Organization directory IDs before transformation because transformation does not have to be turned on for every project using blaze
-    let result_mr: mr::MeasureReport = serde_json::from_str(&cql_result_new)?;
+    // FHIR organization IDs are only replaced in BBMRI project (bbmri and miabis CQL flavours)
 
-    let mr_result_org = organization::replace_org_fhir_ids_with_org_directory_ids(
-        result_mr,
-        organization_cache.lock().await.deref_mut(),
-    )
-    .await?;
+    let mr_result_org = match cql_flavour.as_str() {
+        "bbmri" | "miabis" => {
+            // Organization FHIR IDs need to be replaced with Organization directory IDs before transformation because transformation does not have to be turned on for every project using blaze
+            let result_mr: mr::MeasureReport = serde_json::from_str(&cql_result_new)?;
 
-    trace!(
-        "MeasureReport with org FHIR IDs replaced with org Directory IDs: {}",
-        serde_json::to_string(&mr_result_org).unwrap_or(
-            "Measure report in a wrong format after Organization ID replacement".to_string()
-        )
-    );
+            let mr_result_org = organization::replace_org_fhir_ids_with_org_directory_ids(
+                result_mr,
+                organization_cache.lock().await.deref_mut(),
+            )
+            .await?;
+
+            let mr_org_string = serde_json::to_string(&mr_result_org).unwrap_or(
+                "Measure report in a wrong format after Organization ID replacement".to_string(),
+            );
+
+            trace!(
+                "MeasureReport with org FHIR IDs replaced with org Directory IDs: {}",
+                mr_org_string
+            );
+
+            mr_org_string.to_string()
+        }
+        _ => cql_result_new,
+    };
 
     let result_string = match transform {
         Transform::Lens => {
-            let result_json = mr::transform_lens(mr_result_org)?;
+            let result_mr: mr::MeasureReport = serde_json::from_str(&mr_result_org)?;
+            let result_json = mr::transform_lens(result_mr)?;
             serde_json::to_string(&result_json)
                 .map_err(|e| FocusError::SerializationError(e.to_string()))?
         }
-        Transform::None => serde_json::to_string(&mr_result_org)
-            .map_err(|e| FocusError::SerializationError(e.to_string()))?,
+        Transform::None => mr_result_org,
     };
 
     if should_cache {
@@ -961,6 +983,7 @@ mod test {
             project: "default_obfuscation".to_string(),
             task_type: None,
             transform: Transform::None,
+            lensql_version: None,
         });
 
         assert_eq!(metadata.task_type, None);

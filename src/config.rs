@@ -27,6 +27,7 @@ pub enum EndpointType {
     EucaimSql,
     BlazeAndSql,
     Sql,
+    LensqlPassthrough, // endpoint is URL of a service answering LensQL itself, e.g. forager
 }
 
 impl fmt::Display for EndpointType {
@@ -39,6 +40,7 @@ impl fmt::Display for EndpointType {
             EndpointType::EucaimSql => write!(f, "eucaim_sql"),
             EndpointType::BlazeAndSql => write!(f, "blaze_and_sql"),
             EndpointType::Sql => write!(f, "sql"),
+            EndpointType::LensqlPassthrough => write!(f, "lensql_passthrough"),
         }
     }
 }
@@ -237,9 +239,14 @@ impl Config {
                     e
                 ))
             })?;
+        if cli_args.endpoint_type == EndpointType::LensqlPassthrough
+            && cli_args.obfuscate != Obfuscate::No
+        {
+            return Err(FocusError::ConfigurationError(
+                "`lensql_passthrough` endpoint type does not support obfuscation.".to_string(),
+            ));
+        }
         let client = prepare_reqwest_client(&tls_ca_certificates)?;
-        dbg!(cli_args.endpoint_url.clone());
-        dbg!(cli_args.blaze_url.clone());
         let config = Config {
             beam_proxy_url: cli_args.beam_proxy_url,
             beam_app_id_long: AppId::new_unchecked(cli_args.beam_app_id_long),

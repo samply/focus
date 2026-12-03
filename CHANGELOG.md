@@ -1,3 +1,17 @@
+# Samply.Focus v0.27.0 2026-12-03
+
+## Major
+
+* Support LensQL queries from Lens3, including obfuscation of results
+* DKTK and DHKI: LensQL mappings
+* New endpoint type `lensql_passthrough` that forwards LensQL queries to a service answering them itself, e.g. forager
+
+## Minor
+
+* MIABIS: fix diagnosis age and date
+* Only replace organization IDs for BBMRI
+
+
 # Samply.Focus v0.26.1 2026-10-16
 
 ## Major
