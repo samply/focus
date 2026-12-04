@@ -15,6 +15,7 @@ mod eucaim_sql;
 mod exporter;
 mod flavours;
 mod intermediate_rep;
+mod metrics;
 mod mr;
 mod task_processing;
 mod transformed;
@@ -50,6 +51,7 @@ use tracing::{debug, error, trace, warn};
 type SearchQuery = String;
 type Obfuscated = bool;
 type QueryResult = String;
+type CachedCounts = Option<metrics::ResultCounts>;
 type BeamTask = TaskRequest<String>;
 type BeamResult = TaskResult<beam_lib::RawString>;
 
@@ -72,7 +74,7 @@ struct Metadata {
 #[derive(Debug, Clone, Default)]
 struct QueryResultCache {
     queries_to_cache: HashSet<String>,
-    cache: HashMap<(SearchQuery, Obfuscated, Transform), (QueryResult, Instant)>,
+    cache: HashMap<(SearchQuery, Obfuscated, Transform), (QueryResult, CachedCounts, Instant)>,
 }
 
 impl QueryResultCache {
@@ -106,18 +108,23 @@ impl QueryResultCache {
         }
     }
 
-    pub fn insert(&mut self, key: (SearchQuery, Obfuscated, Transform), value: QueryResult) {
+    pub fn insert(
+        &mut self,
+        key: (SearchQuery, Obfuscated, Transform),
+        value: QueryResult,
+        counts: CachedCounts,
+    ) {
         let created = Instant::now();
-        self.cache.insert(key, (value, created));
+        self.cache.insert(key, (value, counts, created));
     }
 
-    pub fn get(&self, key: &(SearchQuery, Obfuscated, Transform)) -> QueryResultCacheOutcome {
+    pub fn get(&self, key: &(SearchQuery, Obfuscated, Transform)) -> QueryResultCacheOutcome<'_> {
         if !self.queries_to_cache.contains(&key.0) {
             return QueryResultCacheOutcome::DontCache;
         }
-        if let Some((result, created)) = self.cache.get(key) {
+        if let Some((result, counts, created)) = self.cache.get(key) {
             if Instant::now().duration_since(*created) < Self::TTL {
-                return QueryResultCacheOutcome::Cached(result);
+                return QueryResultCacheOutcome::Cached(result, counts);
             }
         }
         QueryResultCacheOutcome::ShouldCache
@@ -126,7 +133,7 @@ impl QueryResultCache {
 
 #[must_use]
 pub enum QueryResultCacheOutcome<'a> {
-    Cached(&'a QueryResult),
+    Cached(&'a QueryResult, &'a CachedCounts),
     ShouldCache,
     DontCache,
 }
@@ -296,6 +303,8 @@ async fn process_task(
     match CONFIG.endpoint_type {
         EndpointType::Blaze => {
             let mut generated_from_ast: bool = false;
+            let mut criteria: Vec<metrics::Criterion> = Vec::new();
+            let mut flavour_name: String = metadata.project.clone();
             let data = base64_decode(&task.body)?;
             let query: CqlQuery = match serde_json::from_slice::<Language>(&data)? {
                 Language::Cql(cql_query) => {
@@ -317,10 +326,10 @@ async fn process_task(
                     } else {
                         metadata.project.parse()?
                     };
-                    serde_json::from_str(&cql::generate_body(
-                        parse_blaze_query_payload_ast(&ast_query.payload)?,
-                        cql_flavour,
-                    )?)?
+                    flavour_name = cql_flavour.name().to_string();
+                    let ast = parse_blaze_query_payload_ast(&ast_query.payload)?;
+                    criteria = metrics::extract_criteria(&ast);
+                    serde_json::from_str(&cql::generate_body(ast, cql_flavour)?)?
                 }
             };
             run_cql_query(
@@ -331,11 +340,15 @@ async fn process_task(
                 metadata.project,
                 metadata.transform,
                 generated_from_ast,
+                &flavour_name,
+                criteria,
             )
             .await
         }
         EndpointType::BlazeAndSql => {
             let mut generated_from_ast: bool = false;
+            let mut criteria: Vec<metrics::Criterion> = Vec::new();
+            let mut flavour_name: String = metadata.project.clone();
             let data = base64_decode(&task.body)?;
             let query_maybe: Result<Language, serde_json::Error> = serde_json::from_slice(&data);
             if let Ok(cql_query) = query_maybe {
@@ -353,10 +366,11 @@ async fn process_task(
                     }
                     Language::Ast(ast_query) => {
                         generated_from_ast = true;
-                        serde_json::from_str(&cql::generate_body(
-                            parse_blaze_query_payload_ast(&ast_query.payload)?,
-                            metadata.project.parse()?,
-                        )?)?
+                        let project_flavour: crate::flavours::Flavour = metadata.project.parse()?;
+                        flavour_name = project_flavour.name().to_string();
+                        let ast = parse_blaze_query_payload_ast(&ast_query.payload)?;
+                        criteria = metrics::extract_criteria(&ast);
+                        serde_json::from_str(&cql::generate_body(ast, project_flavour)?)?
                     }
                 };
                 run_cql_query(
@@ -367,6 +381,8 @@ async fn process_task(
                     metadata.project, //so far no deviation from project name for this type of endpoint
                     metadata.transform,
                     generated_from_ast,
+                    &flavour_name,
+                    criteria,
                 )
                 .await
             } else {
@@ -494,7 +510,7 @@ async fn run_eucaim_sql_query(
             .await
             .get(&(sql_query.clone(), false, Transform::None))
         {
-            QueryResultCacheOutcome::Cached(result) => {
+            QueryResultCacheOutcome::Cached(result, _) => {
                 return Ok(beam::beam_result::succeeded(
                     CONFIG.beam_app_id_long.clone(),
                     vec![task.from.clone()],
@@ -549,10 +565,11 @@ async fn run_eucaim_sql_query(
         dbg!(&response_json);
 
         if should_cache {
-            query_result_cache
-                .lock()
-                .await
-                .insert((sql_query, false, Transform::None), response_json.clone());
+            query_result_cache.lock().await.insert(
+                (sql_query, false, Transform::None),
+                response_json.clone(),
+                None,
+            );
         }
 
         Ok(beam::beam_result::succeeded(
@@ -580,7 +597,7 @@ async fn run_sql_key_query(
         false,
         Transform::None,
     )) {
-        QueryResultCacheOutcome::Cached(result) => {
+        QueryResultCacheOutcome::Cached(result, _) => {
             return Ok(beam::beam_result::succeeded(
                 CONFIG.beam_app_id_long.clone(),
                 vec![task.from.clone()],
@@ -599,6 +616,7 @@ async fn run_sql_key_query(
             query_result_cache.lock().await.insert(
                 (sql_query.payload, false, Transform::None),
                 rows_json.to_string(),
+                None,
             );
         }
 
@@ -624,6 +642,8 @@ async fn run_cql_query(
     cql_flavour: String,
     transform: Transform,
     generated_from_ast: bool,
+    flavour: &str,
+    criteria: Vec<metrics::Criterion>,
 ) -> Result<BeamResult, FocusError> {
     let encoded_query =
         query.lib["content"][0]["data"]
@@ -636,12 +656,26 @@ async fn run_cql_query(
     let obfuscate =
         CONFIG.obfuscate == config::Obfuscate::Yes && !CONFIG.unobfuscated.contains(&cql_flavour);
 
+    let started = Instant::now();
+
     let should_cache = match query_result_cache.lock().await.get(&(
         encoded_query.to_string(),
         obfuscate,
         transform,
     )) {
-        QueryResultCacheOutcome::Cached(result) => {
+        QueryResultCacheOutcome::Cached(result, counts) => {
+            record_search_event(metrics::SearchEvent {
+                task_id: task.id.to_string(),
+                from: task.from.to_string(),
+                project: cql_flavour.clone(),
+                flavour: flavour.to_string(),
+                processing_ms: started.elapsed().as_millis() as u64,
+                cached: true,
+                outcome: metrics::Outcome::Success.as_str().into(),
+                criteria: criteria.clone(),
+                result: counts.clone(),
+                ..Default::default()
+            });
             return Ok(beam::beam_result::succeeded(
                 CONFIG.beam_app_id_long.clone(),
                 vec![task.from.clone()],
@@ -665,6 +699,8 @@ async fn run_cql_query(
     let cql_result = blaze::run_cql_query(&query.lib, &query.measure).await?;
 
     trace!("MeasureReport with unobfuscated values: {}", &cql_result);
+
+    let true_counts = metrics::extract_result_counts(&serde_json::from_str(&cql_result)?);
 
     let cql_result_new: String = match obfuscate {
         true => obfuscate_counts_mr(
@@ -699,8 +735,22 @@ async fn run_cql_query(
         query_result_cache.lock().await.insert(
             (encoded_query.to_string(), obfuscate, transform),
             result_string.clone(),
+            Some(true_counts.clone()),
         );
     }
+
+    record_search_event(metrics::SearchEvent {
+        task_id: task.id.to_string(),
+        from: task.from.to_string(),
+        project: cql_flavour.clone(),
+        flavour: flavour.to_string(),
+        processing_ms: started.elapsed().as_millis() as u64,
+        cached: false,
+        outcome: metrics::Outcome::Success.as_str().into(),
+        criteria,
+        result: Some(true_counts),
+        ..Default::default()
+    });
 
     let result = beam_result(task.to_owned(), result_string).unwrap_or_else(|e| {
         beam::beam_result::perm_failed(
@@ -712,6 +762,13 @@ async fn run_cql_query(
     });
 
     Ok(result)
+}
+
+/// Appends a search event to the configured metrics file, if any.
+fn record_search_event(event: metrics::SearchEvent) {
+    if let Some(path) = &CONFIG.metrics_file {
+        metrics::append_event(event, path);
+    }
 }
 
 async fn run_intermediate_rep_query(

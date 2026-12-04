@@ -1,0 +1,112 @@
+version: "3.7"
+
+# Sample: query Focus's search-metrics from a container.
+#
+# Builds the Dockerfile in this directory (alpine + curl + jq + test-metrics.sh
+# / loop.sh / check-health.sh) and runs it against the beam proxy. The script
+# only needs HTTP access to the beam proxy, valid app credentials, and
+# (optionally) the raw metrics file.
+#
+# Usage:
+#   one-shot report:            cd dev/metrics-test && docker compose run --rm metrics-test
+#   recurring every 5 minutes:  cd dev/metrics-test && docker compose up -d --build metrics-test-loop
+#   follow on new queries:      TRIGGER=file cd dev/metrics-test && docker compose up -d --build metrics-test-loop
+#
+#   metrics-test-loop also carries a HEALTHCHECK (a `focus-healthcheck` beam
+#   task every 60s), so `docker compose ps` reports healthy/unhealthy. Other
+#   services can gate startup on it with:
+#     depends_on:
+#       metrics-test-loop:
+#         condition: service_healthy
+#
+#   For TRIGGER=file, mount the raw metrics log into the container and point
+#   METRICS_FILE at it, e.g.:
+#     volumes: ["/var/lib/docker-data:/metrics-data:ro"]
+#     environment: { METRICS_FILE: /metrics-data/metrics.jsonl }
+#   then every time Focus appends a search event, the loop prints a fresh report.
+#
+# Required environment variables:
+#   FOCUS_APP_ID   Focus's BEAM_APP_ID_LONG, e.g. focus.<bridgehead>.broker
+#   APP_KEY        app secret accepted by the proxy (Focus's API_KEY)
+#   PROXY_URL      beam proxy REST endpoint; default: http://proxy1:8081
+#
+# Optional:
+#   SENDER_ID      requester app id; default: FOCUS_APP_ID (self-task)
+#   TTL, WAIT_TIME long-poll tuning (defaults: 120s / 10s)
+#   CURL_OPTS      e.g. "-k" for self-signed HTTPS
+#   DEBUG          set to "1" for DNS + connectivity preflight diagnostics
+#   METRICS_FILE   in-container path to the raw JSONL (needed for TRIGGER=file)
+#   TRIGGER        interval (default) | file
+#   INTERVAL       seconds between runs for TRIGGER=interval (default: 300)
+#   POLL_SECS      poll frequency for TRIGGER=file (default: 5)
+#
+# Networking: the service must reach the beam proxy. Two modes:
+#
+#   Mode A — proxy on the compose network (recommended for Bridgehead):
+#     Set PROXY_URL to the proxy's service name, e.g. http://proxy1:8081.
+#     This container joins the same external network and reaches the proxy
+#     directly (no host routing, no port mapping). This is the default.
+#
+#   Mode B — proxy on the host (e.g. dev laptop, standalone run):
+#     Remove the `networks` block, set PROXY_URL to
+#     http://host.docker.internal:<port>, and add:
+#       extra_hosts: ["host.docker.internal:host-gateway"]
+#     The host proxy must be listening on 0.0.0.0 (not 127.0.0.1 only),
+#     otherwise connections from the container will be refused.
+#
+# Debugging: set DEBUG=1 to print DNS resolution and a verbose connectivity
+# test (curl -v to the proxy) before each request. Useful for diagnosing
+# "could not connect" errors.
+
+services:
+  metrics-test:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: focus-metrics-test:local
+    networks:
+      - metrics-test
+    environment:
+      PROXY_URL: "${PROXY_URL:-http://proxy1:8081}"
+      FOCUS_APP_ID: "${FOCUS_APP_ID}"
+      APP_KEY: "${APP_KEY}"
+      SENDER_ID: "${SENDER_ID:-}"
+      METRICS_FILE: "${METRICS_FILE:-}"
+      TTL: "${TTL:-120s}"
+      WAIT_TIME: "${WAIT_TIME:-10s}"
+      CURL_OPTS: "${CURL_OPTS:--sS --connect-timeout 10 --max-time 125}"
+      DEBUG: "${DEBUG:-}"
+
+  metrics-test-loop:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: focus-metrics-test:local
+    networks:
+      - metrics-test
+    entrypoint: ["/usr/local/bin/loop.sh"]
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/check-health.sh"]
+      interval: 60s
+      timeout: 30s
+      retries: 3
+      start_period: 30s
+    environment:
+      PROXY_URL: "${PROXY_URL:-http://proxy1:8081}"
+      FOCUS_APP_ID: "${FOCUS_APP_ID}"
+      APP_KEY: "${APP_KEY}"
+      SENDER_ID: "${SENDER_ID:-}"
+      METRICS_FILE: "${METRICS_FILE:-}"
+      TTL: "${TTL:-120s}"
+      WAIT_TIME: "${WAIT_TIME:-10s}"
+      CURL_OPTS: "${CURL_OPTS:--sS --connect-timeout 10 --max-time 125}"
+      DEBUG: "${DEBUG:-}"
+      TRIGGER: "${TRIGGER:-interval}"
+      INTERVAL: "${INTERVAL:-300}"
+      POLL_SECS: "${POLL_SECS:-5}"
+
+networks:
+  metrics-test:
+    name: "${NETWORK_NAME:-bridgehead_default}"
+    external: true

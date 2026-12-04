@@ -1,0 +1,250 @@
+use std::collections::BTreeMap;
+use std::fs::OpenOptions;
+use std::io::Write;
+use std::path::PathBuf;
+
+use chrono::{SecondsFormat, Utc};
+use serde::{Deserialize, Serialize};
+use tracing::{error, warn};
+
+use crate::ast;
+use crate::mr::MeasureReport;
+
+/// A single search event recorded by Focus for site-internal metrics.
+///
+/// This is written as one JSON object per line to a configurable file. The
+/// record deliberately contains exact per-criterion search values as well as
+/// the *unobfuscated* result counts. It must therefore be treated as
+/// trace-level sensitive data and the file placed on a restricted volume.
+#[derive(Serialize, Deserialize, Debug, Clone, Default)]
+pub struct SearchEvent {
+    pub timestamp: String,
+    pub task_id: String,
+    pub from: String,
+    pub project: String,
+    pub flavour: String,
+    pub processing_ms: u64,
+    pub cached: bool,
+    pub outcome: String,
+    pub criteria: Vec<Criterion>,
+    pub result: Option<ResultCounts>,
+}
+
+/// One criterion the user searched for. `values` holds the exact values from
+/// the AST (e.g. `["C61"]`, `["male", "female"]`, or the min/max of a range as
+/// strings).
+#[derive(Serialize, Deserialize, Debug, Clone)]
+pub struct Criterion {
+    pub key: String,
+    pub operator: String,
+    pub values: Vec<String>,
+}
+
+/// Unobfuscated result counts extracted from the MeasureReport.
+#[derive(Serialize, Deserialize, Debug, Clone, Default)]
+pub struct ResultCounts {
+    /// Total counts per group, keyed by group code text (e.g. "patient").
+    pub totals: BTreeMap<String, u64>,
+    /// Facet distributions per group, keyed by `"<group>|<facet code>"`.
+    pub facets: BTreeMap<String, BTreeMap<String, u64>>,
+}
+
+/// A per-record outcome tag, serialized into `SearchEvent.outcome`.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+#[serde(rename_all = "lowercase")]
+pub enum Outcome {
+    Success,
+    Failed,
+}
+
+impl Outcome {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Outcome::Success => "success",
+            Outcome::Failed => "failed",
+        }
+    }
+}
+
+/// Extracts the criteria from an AST, preserving exact values.
+pub fn extract_criteria(ast: &ast::Ast) -> Vec<Criterion> {
+    let mut result = Vec::new();
+    collect_conditions(&ast.ast, &mut result);
+    result
+}
+
+fn collect_conditions(operation: &ast::Operation, out: &mut Vec<Criterion>) {
+    for child in &operation.children {
+        match child {
+            ast::Child::Condition(condition) => {
+                let values = condition_values(&condition.value);
+                out.push(Criterion {
+                    key: condition.key.clone(),
+                    operator: format!("{:?}", condition.type_),
+                    values,
+                });
+            }
+            ast::Child::Operation(op) => collect_conditions(op, out),
+        }
+    }
+}
+
+fn condition_values(value: &ast::ConditionValue) -> Vec<String> {
+    match value {
+        ast::ConditionValue::String(s) => vec![s.clone()],
+        ast::ConditionValue::StringArray(arr) => arr.clone(),
+        ast::ConditionValue::Boolean(b) => vec![b.to_string()],
+        ast::ConditionValue::Number(n) => vec![n.to_string()],
+        ast::ConditionValue::NumRange(r) => {
+            let mut v = Vec::new();
+            if let Some(min) = r.min {
+                v.push(min.to_string());
+            }
+            if let Some(max) = r.max {
+                v.push(max.to_string());
+            }
+            v
+        }
+        ast::ConditionValue::DateRange(r) => {
+            let mut v = Vec::new();
+            if let Some(min) = &r.min {
+                v.push(min.clone());
+            }
+            if let Some(max) = &r.max {
+                v.push(max.clone());
+            }
+            v
+        }
+    }
+}
+
+/// Extracts the unobfuscated counts from a MeasureReport.
+pub fn extract_result_counts(measure_report: &MeasureReport) -> ResultCounts {
+    let mut counts = ResultCounts::default();
+    for group in &measure_report.group {
+        let group_code = group.code.text.clone();
+        if let Some(first) = group.population.first() {
+            counts.totals.insert(group_code.clone(), first.count);
+        }
+        for stratifier in &group.stratifier {
+            let facet_code = stratifier
+                .code
+                .first()
+                .map(|c| c.text.clone())
+                .unwrap_or_default();
+            let key = format!("{}|{}", group_code, facet_code);
+            let mut values = BTreeMap::new();
+            if let Some(strata) = &stratifier.stratum {
+                for stratum in strata {
+                    if let Some(pop) = stratum.population.first() {
+                        values.insert(stratum.value.text.clone(), pop.count);
+                    }
+                }
+            }
+            if !values.is_empty() {
+                counts.facets.insert(key, values);
+            }
+        }
+    }
+    counts
+}
+
+/// Appends a `SearchEvent` as a single JSON line to the metrics file.
+pub fn append_event(mut event: SearchEvent, path: &PathBuf) {
+    event.timestamp = format_now();
+    let json = match serde_json::to_string(&event) {
+        Ok(j) => j,
+        Err(e) => {
+            warn!("Series metrics: cannot serialize event: {e}");
+            return;
+        }
+    };
+    let mut file = match OpenOptions::new().create(true).append(true).open(path) {
+        Ok(f) => f,
+        Err(e) => {
+            error!(
+                "Series metrics: cannot open metrics file {}: {e}",
+                path.display()
+            );
+            return;
+        }
+    };
+    if let Err(e) = writeln!(file, "{json}") {
+        error!(
+            "Series metrics: cannot write to metrics file {}: {e}",
+            path.display()
+        );
+    }
+}
+
+fn format_now() -> String {
+    Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true)
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+    use crate::ast::{
+        Ast, Child, Condition, ConditionType, ConditionValue, NumRange, Operand, Operation,
+    };
+
+    fn ast_with(children: Vec<Child>) -> Ast {
+        Ast {
+            ast: Operation {
+                operand: Operand::And,
+                children,
+            },
+            id: "a6f1ccf3-ebf1-424f-9d69-4e5d135f2340".into(),
+        }
+    }
+
+    fn cond(key: &str, operator: ConditionType, value: ConditionValue) -> Child {
+        Child::Condition(Condition {
+            key: key.to_string(),
+            type_: operator,
+            value,
+        })
+    }
+
+    #[test]
+    fn test_extract_criteria_exact_values() {
+        let ast = ast_with(vec![
+            cond(
+                "gender",
+                ConditionType::Equals,
+                ConditionValue::String("male".into()),
+            ),
+            cond(
+                "sample_kind",
+                ConditionType::In,
+                ConditionValue::StringArray(vec!["blood-plasma".into(), "tissue-ffpe".into()]),
+            ),
+            cond(
+                "donor_age",
+                ConditionType::Between,
+                ConditionValue::NumRange(NumRange {
+                    min: Some(30.0),
+                    max: Some(70.0),
+                }),
+            ),
+        ]);
+        let criteria = extract_criteria(&ast);
+        assert_eq!(criteria.len(), 3);
+        assert_eq!(criteria[0].key, "gender");
+        assert_eq!(criteria[0].values, vec!["male"]);
+        assert_eq!(criteria[1].key, "sample_kind");
+        assert_eq!(criteria[1].values, vec!["blood-plasma", "tissue-ffpe"]);
+        assert_eq!(criteria[2].values, vec!["30", "70"]);
+        assert_eq!(criteria[2].operator, "Between");
+    }
+
+    #[test]
+    fn test_extract_result_counts_from_fixture() {
+        let raw = include_str!("../resources/test/measure_report_bbmri.json");
+        let mr: MeasureReport = serde_json::from_str(raw).unwrap();
+        let counts = extract_result_counts(&mr);
+        assert!(!counts.totals.is_empty());
+        // Prism used "patient" for catalogue, Lens uses "patients"
+        assert!(counts.totals.contains_key("patients"));
+    }
+}

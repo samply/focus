@@ -190,6 +190,11 @@ struct CliArgs {
     /// Max number of attempts to connect to the database
     #[clap(long, env, value_parser, default_value = "8")]
     max_db_attempts: u32,
+
+    /// Path to a JSON-lines file for site-internal search metrics. If not set,
+    /// search metrics are not recorded.
+    #[clap(long, env, value_parser)]
+    metrics_file: Option<PathBuf>,
 }
 
 pub(crate) struct Config {
@@ -223,6 +228,7 @@ pub(crate) struct Config {
     pub exporter_api_key: Option<String>,
     pub postgres_connection_string: Option<String>,
     pub max_db_attempts: u32,
+    pub metrics_file: Option<PathBuf>,
 }
 
 impl Config {
@@ -275,6 +281,7 @@ impl Config {
             exporter_api_key: cli_args.exporter_api_key,
             postgres_connection_string: cli_args.postgres_connection_string,
             max_db_attempts: cli_args.max_db_attempts,
+            metrics_file: cli_args.metrics_file,
             client,
         };
         Ok(config)
