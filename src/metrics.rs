@@ -25,7 +25,14 @@ pub struct SearchEvent {
     pub flavour: String,
     pub processing_ms: u64,
     pub cached: bool,
+    /// Final Beam-compatible status of the task (for example `succeeded` or
+    /// `perm_failed`).
+    pub status: String,
     pub outcome: String,
+    /// Safe, user-facing error description. Raw internal errors are not
+    /// recorded because they may contain sensitive query or response data.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
     pub criteria: Vec<Criterion>,
     pub result: Option<ResultCounts>,
 }
@@ -246,5 +253,33 @@ mod test {
         assert!(!counts.totals.is_empty());
         // Prism used "patient" for catalogue, Lens uses "patients"
         assert!(counts.totals.contains_key("patients"));
+    }
+
+    #[test]
+    fn test_failure_event_serializes_status_and_safe_error() {
+        let event = SearchEvent {
+            status: "perm_failed".into(),
+            outcome: Outcome::Failed.as_str().into(),
+            error: Some("Cannot parse query.".into()),
+            ..Default::default()
+        };
+
+        let json = serde_json::to_value(event).unwrap();
+        assert_eq!(json["status"], "perm_failed");
+        assert_eq!(json["outcome"], "failed");
+        assert_eq!(json["error"], "Cannot parse query.");
+        assert!(json["result"].is_null());
+    }
+
+    #[test]
+    fn test_success_event_omits_error() {
+        let event = SearchEvent {
+            status: "succeeded".into(),
+            outcome: Outcome::Success.as_str().into(),
+            ..Default::default()
+        };
+
+        let json = serde_json::to_value(event).unwrap();
+        assert!(json.get("error").is_none());
     }
 }

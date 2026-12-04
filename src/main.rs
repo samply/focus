@@ -671,6 +671,7 @@ async fn run_cql_query(
                 flavour: flavour.to_string(),
                 processing_ms: started.elapsed().as_millis() as u64,
                 cached: true,
+                status: "succeeded".into(),
                 outcome: metrics::Outcome::Success.as_str().into(),
                 criteria: criteria.clone(),
                 result: counts.clone(),
@@ -746,6 +747,7 @@ async fn run_cql_query(
         flavour: flavour.to_string(),
         processing_ms: started.elapsed().as_millis() as u64,
         cached: false,
+        status: "succeeded".into(),
         outcome: metrics::Outcome::Success.as_str().into(),
         criteria,
         result: Some(true_counts),
@@ -769,6 +771,75 @@ fn record_search_event(event: metrics::SearchEvent) {
     if let Some(path) = &CONFIG.metrics_file {
         metrics::append_event(event, path);
     }
+}
+
+/// Records a failed monitored search without exposing the internal error.
+///
+/// Failure recording happens at the task-processing boundary, so this helper
+/// reconstructs as much context as possible from the original task. Invalid
+/// payloads are still recorded, but naturally have no extracted criteria.
+pub(crate) fn record_failed_search(task: &BeamTask, processing_ms: u64, error: &str) {
+    if !matches!(
+        CONFIG.endpoint_type,
+        EndpointType::Blaze | EndpointType::BlazeAndSql
+    ) {
+        return;
+    }
+
+    if CONFIG.metrics_file.is_none() {
+        return;
+    }
+
+    let metadata: Metadata = serde_json::from_value(task.metadata.clone()).unwrap_or(Metadata {
+        project: "default_obfuscation".to_string(),
+        task_type: None,
+        transform: Transform::None,
+    });
+
+    if matches!(
+        metadata.project.as_str(),
+        "focus-healthcheck" | "focus-metrics" | "exporter"
+    ) {
+        return;
+    }
+
+    let flavour = match CONFIG.endpoint_type {
+        EndpointType::Blaze => CONFIG
+            .cql_flavour
+            .map(|flavour| flavour.name().to_string())
+            .unwrap_or_else(|| metadata.project.clone()),
+        EndpointType::BlazeAndSql => metadata
+            .project
+            .parse::<crate::flavours::Flavour>()
+            .map(|flavour| flavour.name().to_string())
+            .unwrap_or_else(|_| metadata.project.clone()),
+        _ => metadata.project.clone(),
+    };
+
+    let criteria = base64_decode(&task.body)
+        .ok()
+        .and_then(|data| serde_json::from_slice::<Language>(&data).ok())
+        .and_then(|query| match query {
+            Language::Ast(ast_query) => parse_blaze_query_payload_ast(&ast_query.payload).ok(),
+            Language::Cql(_) => None,
+        })
+        .map(|ast| metrics::extract_criteria(&ast))
+        .unwrap_or_default();
+
+    record_search_event(metrics::SearchEvent {
+        task_id: task.id.to_string(),
+        from: task.from.to_string(),
+        project: metadata.project,
+        flavour,
+        processing_ms,
+        cached: false,
+        status: "perm_failed".into(),
+        outcome: metrics::Outcome::Failed.as_str().into(),
+        error: Some(error.to_string()),
+        criteria,
+        result: None,
+        ..Default::default()
+    });
 }
 
 async fn run_intermediate_rep_query(

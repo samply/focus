@@ -1,9 +1,9 @@
-use std::{rc::Rc, time::Duration};
+use std::{rc::Rc, time::Duration, time::Instant};
 
 use futures_util::{future::LocalBoxFuture, FutureExt, StreamExt};
 use tracing::{debug, error, info_span, warn, Instrument};
 
-use crate::{beam, errors::FocusError, BeamResult, BeamTask};
+use crate::{beam, errors::FocusError, record_failed_search, BeamResult, BeamTask};
 
 const NUM_WORKERS: usize = 3;
 
@@ -37,6 +37,7 @@ where
             let task = Rc::new(t);
             let t1 = Rc::clone(&task);
             let t2 = Rc::clone(&task);
+            let started = Instant::now();
             #[allow(clippy::async_yields_async)]
             async move {
                 let mut task_claiming = std::pin::pin!(beam::claim_task(&t1));
@@ -44,13 +45,15 @@ where
                 tokio::select! {
                     task_processed = &mut task_processing => {
                         debug!("Proccessed task before it was claimed");
-                        answer_task_result(&task, task_processed).await;
+                        answer_task_result(&task, task_processed, started.elapsed()).await;
                         futures_util::future::ready(()).boxed_local()
                     },
                     task_claimed = &mut task_claiming => {
                         on_task_claimed(&task_claimed);
                         task_processing
-                            .then(move |res| async move { answer_task_result(&task, res).await })
+                            .then(move |res| async move {
+                                answer_task_result(&task, res, started.elapsed()).await
+                            })
                             .instrument(span_for_handler)
                             .boxed_local()
                     }
@@ -63,11 +66,29 @@ where
         .await
 }
 
-async fn answer_task_result(task: &BeamTask, task_result: Result<BeamResult, FocusError>) {
+async fn answer_task_result(
+    task: &BeamTask,
+    task_result: Result<BeamResult, FocusError>,
+    processing_time: Duration,
+) {
     let result = match task_result {
-        Ok(res) => res,
+        Ok(res) => {
+            if matches!(&res.status, beam_lib::WorkStatus::PermFailed) {
+                record_failed_search(
+                    task,
+                    processing_time.as_millis() as u64,
+                    "Failed to execute query.",
+                );
+            }
+            res
+        }
         Err(e) => {
             warn!("Failed to execute query: {e}");
+            record_failed_search(
+                task,
+                processing_time.as_millis() as u64,
+                e.user_facing_error(),
+            );
             if let Err(e) = beam::fail_task(task, e.user_facing_error()).await {
                 warn!("Failed to report failure to beam: {e}");
             }
