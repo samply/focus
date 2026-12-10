@@ -1,3 +1,15 @@
+# Samply.Focus v0.28.0 2026-12-10
+
+## Major
+
+* Organoid dashboard: return raw values and skip organoids that did not grow
+* New EUCAIM DB schema
+
+## Minor
+
+* Update base64 to 0.23
+
+
 # Samply.Focus v0.27.0 2026-12-03
 
 ## Major
