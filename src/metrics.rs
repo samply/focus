@@ -33,6 +33,11 @@ pub struct SearchEvent {
     /// recorded because they may contain sensitive query or response data.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    /// The conditions the query used, in query order. This is a list of
+    /// criteria, not the query itself: the AND/OR structure is not kept, so
+    /// `A AND B` and `A OR B` give the same list. Lens nests its queries as an
+    /// OR of search bars, each an AND of categories whose values are ORed, so
+    /// the list is unambiguous only for searches from a single search bar.
     pub criteria: Vec<Criterion>,
     pub result: Option<ResultCounts>,
 }
@@ -96,7 +101,8 @@ impl Outcome {
     }
 }
 
-/// Extracts the criteria from an AST, preserving exact values.
+/// Extracts the criteria from an AST, preserving exact values but not the
+/// AND/OR structure; see `SearchEvent::criteria`.
 pub fn extract_criteria(ast: &ast::Ast) -> Vec<Criterion> {
     let mut result = Vec::new();
     collect_conditions(&ast.ast, &mut result);
@@ -189,7 +195,13 @@ pub fn append_event(mut event: SearchEvent, path: &PathBuf) {
             return;
         }
     };
-    let mut file = match OpenOptions::new().create(true).append(true).open(path) {
+    let mut options = OpenOptions::new();
+    options.create(true).append(true);
+    // The file holds exact criteria and unobfuscated counts, so only its owner
+    // may read it. This applies when the file is created.
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    let mut file = match options.open(path) {
         Ok(f) => f,
         Err(e) => {
             error!(
@@ -401,6 +413,13 @@ mod test {
             },
             &path,
         );
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o600, "metrics file must be owner-only");
+        }
 
         let contents = std::fs::read_to_string(&path).unwrap();
         std::fs::remove_file(&path).unwrap();

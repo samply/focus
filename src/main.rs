@@ -827,30 +827,50 @@ fn record_search_event(event: metrics::SearchEvent) {
     }
 }
 
+/// Whether a failed task took a route whose successful searches are recorded,
+/// i.e. the CQL/AST route to Blaze in `process_task`. Failures on other routes
+/// (health checks, exporter, LensQL, SQL) must not be recorded either, or
+/// failure rates would be inflated. `query` is the task body parsed as a
+/// CQL/AST query, if it parses.
+fn is_monitored_failure(
+    endpoint_type: EndpointType,
+    metadata: &Metadata,
+    query: Option<&Language>,
+) -> bool {
+    if matches!(
+        metadata.project.as_str(),
+        "focus-healthcheck" | "focus-metrics" | "exporter"
+    ) || metadata.lensql_version.is_some()
+    {
+        return false;
+    }
+    match endpoint_type {
+        // Every remaining task takes the CQL/AST route, even unparsable ones.
+        EndpointType::Blaze => true,
+        // Bodies that are not a CQL/AST query take the SQL route.
+        EndpointType::BlazeAndSql => query.is_some(),
+        _ => false,
+    }
+}
+
 /// Records a failed monitored search without exposing the internal error.
 ///
 /// Failure recording happens at the task-processing boundary, so this helper
-/// reconstructs as much context as possible from the original task. Invalid
-/// payloads are still recorded, but naturally have no extracted criteria.
+/// reconstructs as much context as possible from the original task. On Blaze
+/// sites, invalid payloads are still recorded, but naturally have no extracted
+/// criteria; see `is_monitored_failure` for which failures are recorded.
 pub(crate) fn record_failed_search(task: &BeamTask, processing_ms: u64, error: &str) {
-    if !matches!(
-        CONFIG.endpoint_type,
-        EndpointType::Blaze | EndpointType::BlazeAndSql
-    ) {
-        return;
-    }
-
     let metadata: Metadata = serde_json::from_value(task.metadata.clone()).unwrap_or(Metadata {
         project: "default_obfuscation".to_string(),
         task_type: None,
         transform: Transform::None,
         lensql_version: None,
     });
+    let query = base64_decode(&task.body)
+        .ok()
+        .and_then(|data| serde_json::from_slice::<Language>(&data).ok());
 
-    if matches!(
-        metadata.project.as_str(),
-        "focus-healthcheck" | "focus-metrics" | "exporter"
-    ) {
+    if !is_monitored_failure(CONFIG.endpoint_type, &metadata, query.as_ref()) {
         return;
     }
 
@@ -867,9 +887,7 @@ pub(crate) fn record_failed_search(task: &BeamTask, processing_ms: u64, error: &
         _ => metadata.project.clone(),
     };
 
-    let criteria = base64_decode(&task.body)
-        .ok()
-        .and_then(|data| serde_json::from_slice::<Language>(&data).ok())
+    let criteria = query
         .and_then(|query| match query {
             Language::Ast(ast_query) => parse_blaze_query_payload_ast(&ast_query.payload).ok(),
             Language::Cql(_) => None,
@@ -1114,6 +1132,60 @@ mod test {
         });
 
         assert_eq!(metadata.task_type, None);
+    }
+
+    fn metadata(json: &str) -> Metadata {
+        serde_json::from_str(json).unwrap()
+    }
+
+    fn ast_query() -> Language {
+        serde_json::from_str(r#"{"lang": "ast", "payload": ""}"#).unwrap()
+    }
+
+    #[test]
+    fn test_failure_on_blaze_search_route_is_monitored() {
+        let bbmri = metadata(r#"{"project": "bbmri"}"#);
+        assert!(is_monitored_failure(
+            EndpointType::Blaze,
+            &bbmri,
+            Some(&ast_query())
+        ));
+        // Unparsable bodies on a Blaze site still took the search route.
+        assert!(is_monitored_failure(EndpointType::Blaze, &bbmri, None));
+        assert!(is_monitored_failure(
+            EndpointType::BlazeAndSql,
+            &bbmri,
+            Some(&ast_query())
+        ));
+    }
+
+    #[test]
+    fn test_failure_off_search_route_is_not_monitored() {
+        let bbmri = metadata(r#"{"project": "bbmri"}"#);
+        // SQL tasks on a Blaze-and-SQL site
+        assert!(!is_monitored_failure(
+            EndpointType::BlazeAndSql,
+            &bbmri,
+            None
+        ));
+        // LensQL tasks
+        let lensql = metadata(r#"{"project": "bbmri", "lensql_version": 1}"#);
+        assert!(!is_monitored_failure(
+            EndpointType::Blaze,
+            &lensql,
+            Some(&ast_query())
+        ));
+        // Internal projects
+        for project in ["focus-healthcheck", "focus-metrics", "exporter"] {
+            let internal = metadata(&format!(r#"{{"project": "{project}"}}"#));
+            assert!(!is_monitored_failure(EndpointType::Blaze, &internal, None));
+        }
+        // Sites without Blaze
+        assert!(!is_monitored_failure(
+            EndpointType::Omop,
+            &bbmri,
+            Some(&ast_query())
+        ));
     }
 
     #[test]

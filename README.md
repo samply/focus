@@ -74,6 +74,22 @@ Optionally, you can provide the `TLS_CA_CERTIFICATES_DIR` environment variable t
 
 Log level can be set using the `RUST_LOG` environment variable.
 
+### Search metrics
+
+On Blaze sites, focus writes a one-line summary of every search it answers to the regular log: task id, sender, status, processing time, number of criteria, whether the cache answered, and for failures a generic error message. The summary leaves out the criteria themselves and all counts.
+
+For a full record of every search, set the optional variable `METRICS_FILE`:
+
+```bash
+METRICS_FILE = "/metrics/metrics.jsonl" # Path to a file to which every search is appended as one JSON line; if not set, no file is written
+```
+
+Each line holds the search's timestamp, task id, sender, project, CQL flavour, processing time, whether it was cached, its status and outcome, a generic error message for failures, its criteria and its result counts. The `criteria` are a list of the conditions the query used, each with its exact values; the AND/OR structure of the query is not kept. The result counts are exact, *before* obfuscation.
+
+The file therefore contains sensitive data. Focus creates it readable only by its owner, but it is never rotated or shortened: put it on a host directory mounted into the container (otherwise it is lost when the container is recreated), and rotate it on the host, e.g. with `logrotate`. Focus opens the file anew for every search, so renaming it is safe.
+
+Searches in the LensQL format and SQL queries are not recorded.
+
 ## Usage
 
 Creating a sample focus healthcheck task using curl (body can be any string and is ignored):
