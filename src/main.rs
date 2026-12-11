@@ -47,7 +47,7 @@ use std::time::Instant;
 use std::{process::exit, time::Duration};
 
 use serde::{Deserialize, Serialize};
-use tracing::{debug, error, info, trace, warn};
+use tracing::{debug, error, trace, warn};
 
 // result cache
 type SearchQuery = String;
@@ -268,13 +268,20 @@ async fn main_loop() -> ExitCode {
         let obf_cache = obf_cache.clone();
         let organization_cache = organization_cache.clone();
         let query_result_cache = query_result_cache.clone();
-        process_task(
-            task,
-            obf_cache,
-            organization_cache,
-            query_result_cache,
-            db_pool.clone(),
-        )
+        let db_pool = db_pool.clone();
+        async move {
+            let started = Instant::now();
+            let result = process_task(
+                task,
+                obf_cache,
+                organization_cache,
+                query_result_cache,
+                db_pool,
+            )
+            .await;
+            metrics::record_failure(task, &result, started.elapsed());
+            result
+        }
         .boxed_local()
     })
     .await;
@@ -689,10 +696,10 @@ async fn run_cql_query(
     )) {
         QueryResultCacheOutcome::Cached(result, counts) => {
             let elapsed = started.elapsed().as_millis() as u64;
-            record_search_event(metrics::SearchEvent {
+            metrics::record(metrics::SearchEvent {
                 cached: true,
                 result: counts.clone(),
-                ..search_event(task, &cql_flavour, flavour, criteria, elapsed)
+                ..metrics::SearchEvent::new(task, &cql_flavour, flavour, criteria, elapsed)
             });
             return Ok(beam::beam_result::succeeded(
                 CONFIG.beam_app_id_long.clone(),
@@ -718,10 +725,18 @@ async fn run_cql_query(
 
     trace!("MeasureReport with unobfuscated values: {}", &cql_result);
 
-    // For the metrics file; a report focus cannot read fails further down.
-    let true_counts = serde_json::from_str(&cql_result)
-        .ok()
-        .and_then(|report| mr::transform_lens(report).ok());
+    // For the metrics file only, so a report focus cannot read here does not
+    // fail the search; it fails further down if at all.
+    let true_counts = match serde_json::from_str(&cql_result)
+        .map_err(FocusError::from)
+        .and_then(mr::transform_lens)
+    {
+        Ok(counts) => Some(counts),
+        Err(e) => {
+            warn!("Search metrics: cannot read the result counts: {e}");
+            None
+        }
+    };
 
     let cql_result_new: String = match obfuscate {
         true => obfuscate_counts_mr(
@@ -789,9 +804,9 @@ async fn run_cql_query(
     }
 
     let elapsed = started.elapsed().as_millis() as u64;
-    record_search_event(metrics::SearchEvent {
+    metrics::record(metrics::SearchEvent {
         result: true_counts,
-        ..search_event(task, &cql_flavour, flavour, criteria, elapsed)
+        ..metrics::SearchEvent::new(task, &cql_flavour, flavour, criteria, elapsed)
     });
 
     let result = beam_result(task.to_owned(), result_string).unwrap_or_else(|e| {
@@ -804,111 +819,6 @@ async fn run_cql_query(
     });
 
     Ok(result)
-}
-
-/// A succeeded, uncached search event without counts, holding the fields that
-/// every event shares. Callers override the rest.
-fn search_event(
-    task: &BeamTask,
-    project: &str,
-    flavour: &str,
-    criteria: Vec<metrics::Criterion>,
-    processing_ms: u64,
-) -> metrics::SearchEvent {
-    metrics::SearchEvent {
-        task_id: task.id.to_string(),
-        from: task.from.to_string(),
-        project: project.to_string(),
-        flavour: flavour.to_string(),
-        processing_ms,
-        status: "succeeded".into(),
-        criteria,
-        ..Default::default()
-    }
-}
-
-/// Logs a one-line summary of a search, and appends the full search event to
-/// the configured metrics file, if any.
-fn record_search_event(event: metrics::SearchEvent) {
-    info!("{}", event.summary());
-    if let Some(path) = &CONFIG.metrics_file {
-        metrics::append_event(event, path);
-    }
-}
-
-/// Whether a failed task took a route whose successful searches are recorded,
-/// i.e. the CQL/AST route to Blaze in `process_task`. Failures on other routes
-/// (health checks, exporter, LensQL, SQL) must not be recorded either, or
-/// failure rates would be inflated. `query` is the task body parsed as a
-/// CQL/AST query, if it parses.
-fn is_monitored_failure(
-    endpoint_type: EndpointType,
-    metadata: &Metadata,
-    query: Option<&Language>,
-) -> bool {
-    if matches!(
-        metadata.project.as_str(),
-        "focus-healthcheck" | "focus-metrics" | "exporter"
-    ) || metadata.lensql_version.is_some()
-    {
-        return false;
-    }
-    match endpoint_type {
-        // Every remaining task takes the CQL/AST route, even unparsable ones.
-        EndpointType::Blaze => true,
-        // Bodies that are not a CQL/AST query take the SQL route.
-        EndpointType::BlazeAndSql => query.is_some(),
-        _ => false,
-    }
-}
-
-/// Records a failed monitored search without exposing the internal error.
-///
-/// Failure recording happens at the task-processing boundary, so this helper
-/// reconstructs as much context as possible from the original task. On Blaze
-/// sites, invalid payloads are still recorded, but naturally have no extracted
-/// criteria; see `is_monitored_failure` for which failures are recorded.
-pub(crate) fn record_failed_search(task: &BeamTask, processing_ms: u64, error: &str) {
-    let metadata: Metadata = serde_json::from_value(task.metadata.clone()).unwrap_or(Metadata {
-        project: "default_obfuscation".to_string(),
-        task_type: None,
-        transform: Transform::None,
-        lensql_version: None,
-    });
-    let query = base64_decode(&task.body)
-        .ok()
-        .and_then(|data| serde_json::from_slice::<Language>(&data).ok());
-
-    if !is_monitored_failure(CONFIG.endpoint_type, &metadata, query.as_ref()) {
-        return;
-    }
-
-    let flavour = match CONFIG.endpoint_type {
-        EndpointType::Blaze => CONFIG
-            .cql_flavour
-            .map(|flavour| flavour.name().to_string())
-            .unwrap_or_else(|| metadata.project.clone()),
-        EndpointType::BlazeAndSql => metadata
-            .project
-            .parse::<crate::flavours::Flavour>()
-            .map(|flavour| flavour.name().to_string())
-            .unwrap_or_else(|_| metadata.project.clone()),
-        _ => metadata.project.clone(),
-    };
-
-    let criteria = query
-        .and_then(|query| match query {
-            Language::Ast(ast_query) => parse_blaze_query_payload_ast(&ast_query.payload).ok(),
-            Language::Cql(_) => None,
-        })
-        .map(|ast| metrics::extract_criteria(&ast))
-        .unwrap_or_default();
-
-    record_search_event(metrics::SearchEvent {
-        status: "perm_failed".into(),
-        error: Some(error.to_string()),
-        ..search_event(task, &metadata.project, &flavour, criteria, processing_ms)
-    });
 }
 
 async fn run_intermediate_rep_query(
@@ -1132,60 +1042,6 @@ mod test {
         });
 
         assert_eq!(metadata.task_type, None);
-    }
-
-    fn metadata(json: &str) -> Metadata {
-        serde_json::from_str(json).unwrap()
-    }
-
-    fn ast_query() -> Language {
-        serde_json::from_str(r#"{"lang": "ast", "payload": ""}"#).unwrap()
-    }
-
-    #[test]
-    fn test_failure_on_blaze_search_route_is_monitored() {
-        let bbmri = metadata(r#"{"project": "bbmri"}"#);
-        assert!(is_monitored_failure(
-            EndpointType::Blaze,
-            &bbmri,
-            Some(&ast_query())
-        ));
-        // Unparsable bodies on a Blaze site still took the search route.
-        assert!(is_monitored_failure(EndpointType::Blaze, &bbmri, None));
-        assert!(is_monitored_failure(
-            EndpointType::BlazeAndSql,
-            &bbmri,
-            Some(&ast_query())
-        ));
-    }
-
-    #[test]
-    fn test_failure_off_search_route_is_not_monitored() {
-        let bbmri = metadata(r#"{"project": "bbmri"}"#);
-        // SQL tasks on a Blaze-and-SQL site
-        assert!(!is_monitored_failure(
-            EndpointType::BlazeAndSql,
-            &bbmri,
-            None
-        ));
-        // LensQL tasks
-        let lensql = metadata(r#"{"project": "bbmri", "lensql_version": 1}"#);
-        assert!(!is_monitored_failure(
-            EndpointType::Blaze,
-            &lensql,
-            Some(&ast_query())
-        ));
-        // Internal projects
-        for project in ["focus-healthcheck", "focus-metrics", "exporter"] {
-            let internal = metadata(&format!(r#"{{"project": "{project}"}}"#));
-            assert!(!is_monitored_failure(EndpointType::Blaze, &internal, None));
-        }
-        // Sites without Blaze
-        assert!(!is_monitored_failure(
-            EndpointType::Omop,
-            &bbmri,
-            Some(&ast_query())
-        ));
     }
 
     #[test]
