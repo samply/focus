@@ -42,21 +42,6 @@ metpredict_visit_1 AS (
         WHERE resource->'method'->'coding'->0->>'code' = 'PROFILE_SIOP_METPREDICT_VISIT-1_PATIENTDATA'
     ) AS visits
 ),
-neomatch_visit_2b AS (
-    -- Each VISIT-2B has only one sample. Its pseudonym is derived from the patient pseudonym and
-    -- the collection method, so two VISIT-2Bs of a patient with the same collection method can not
-    -- be told apart and are counted as one organoid.
-    SELECT DISTINCT patient_pseudonym, sample_collection
-    FROM (
-        SELECT
-            regexp_replace(regexp_replace(regexp_replace(btrim(
-                (SELECT value->>'valueString' FROM jsonb_array_elements(resource->'component') WHERE value->'code'->'coding'->0->>'code' = 'SIOP_PATIENT_PSEUDONYM')
-            ), '[\s_]+', '-', 'g'), '-M[0-9]+$', '', 'i'), '-T[0-9]+$', '', 'i') AS patient_pseudonym,
-            (SELECT value->'valueCodeableConcept'->'coding'->0->>'code' FROM jsonb_array_elements(resource->'component') WHERE value->'code'->'coding'->0->>'code' = 'SIOP_SAMPLE_COLLECTION') AS sample_collection
-        FROM observation
-        WHERE resource->'method'->'coding'->0->>'code' = 'PROFILE_SIOP_NEOMATCH_VISIT-2B_SAMPLE_COLLECTION'
-    ) AS samples
-),
 neomatch_visit_1a AS (
     -- There should be exactly one VISIT-1A per patient, if there are more we select the first one.
     SELECT DISTINCT ON (patient_pseudonym) *
@@ -66,10 +51,46 @@ neomatch_visit_1a AS (
                 (SELECT value->>'valueString' FROM jsonb_array_elements(resource->'component') WHERE value->'code'->'coding'->0->>'code' = 'SIOP_PATIENT_PSEUDONYM')
             ), '[\s_]+', '-', 'g'), '-M[0-9]+$', '', 'i'), '-T[0-9]+$', '', 'i') AS patient_pseudonym,
             (SELECT value->'valueQuantity'->>'value' FROM jsonb_array_elements(resource->'component') WHERE value->'code'->'coding'->0->>'code' = 'SIOP_AGE_STUDY_ENROLLMENT') AS age_at_study_enrollment,
-            (SELECT value->'valueCodeableConcept'->'coding'->0->>'code' FROM jsonb_array_elements(resource->'component') WHERE value->'code'->'coding'->0->>'code' = 'SIOP_GENDER') AS gender
+            (SELECT value->'valueCodeableConcept'->'coding'->0->>'code' FROM jsonb_array_elements(resource->'component') WHERE value->'code'->'coding'->0->>'code' = 'SIOP_GENDER') AS gender,
+            (SELECT value->'valueCodeableConcept'->'coding'->0->>'code' FROM jsonb_array_elements(resource->'component') WHERE value->'code'->'coding'->0->>'code' = 'SIOP_ORGANOID_GROWTH_PRE-THERAPEUTIC') AS organoid_growth_pre_therapeutic
         FROM observation
         WHERE resource->'method'->'coding'->0->>'code' = 'PROFILE_SIOP_NEOMATCH_VISIT-1A_PATIENTDATA'
     ) AS visits
+),
+neomatch_visit_2a AS (
+    -- There should be exactly one VISIT-2A per patient, if there are more we select the first one.
+    SELECT DISTINCT ON (patient_pseudonym) *
+    FROM (
+        SELECT
+            regexp_replace(regexp_replace(regexp_replace(btrim(
+                (SELECT value->>'valueString' FROM jsonb_array_elements(resource->'component') WHERE value->'code'->'coding'->0->>'code' = 'SIOP_PATIENT_PSEUDONYM')
+            ), '[\s_]+', '-', 'g'), '-M[0-9]+$', '', 'i'), '-T[0-9]+$', '', 'i') AS patient_pseudonym,
+            (SELECT value->'valueCodeableConcept'->'coding'->0->>'code' FROM jsonb_array_elements(resource->'component') WHERE value->'code'->'coding'->0->>'code' = 'SIOP_ORGANOID_GROWTH_SURGERY') AS organoid_growth_surgery
+        FROM observation
+        WHERE resource->'method'->'coding'->0->>'code' = 'PROFILE_SIOP_NEOMATCH_VISIT-2A_SURGERY'
+    ) AS visits
+),
+neomatch_visit_2b AS (
+    -- Each VISIT-2B has only one sample. Its pseudonym is derived from the patient pseudonym and
+    -- the collection method, so two VISIT-2Bs of a patient with the same collection method can not
+    -- be told apart and are counted as one organoid.
+    SELECT DISTINCT samples.patient_pseudonym, samples.sample_collection
+    FROM (
+        SELECT
+            regexp_replace(regexp_replace(regexp_replace(btrim(
+                (SELECT value->>'valueString' FROM jsonb_array_elements(resource->'component') WHERE value->'code'->'coding'->0->>'code' = 'SIOP_PATIENT_PSEUDONYM')
+            ), '[\s_]+', '-', 'g'), '-M[0-9]+$', '', 'i'), '-T[0-9]+$', '', 'i') AS patient_pseudonym,
+            (SELECT value->'valueCodeableConcept'->'coding'->0->>'code' FROM jsonb_array_elements(resource->'component') WHERE value->'code'->'coding'->0->>'code' = 'SIOP_SAMPLE_COLLECTION') AS sample_collection
+        FROM observation
+        WHERE resource->'method'->'coding'->0->>'code' = 'PROFILE_SIOP_NEOMATCH_VISIT-2B_SAMPLE_COLLECTION'
+    ) AS samples
+    LEFT JOIN neomatch_visit_1a ON samples.patient_pseudonym = neomatch_visit_1a.patient_pseudonym
+    LEFT JOIN neomatch_visit_2a ON samples.patient_pseudonym = neomatch_visit_2a.patient_pseudonym
+    -- Skip organoids that did not grow. A missing or undocumented growth status counts as grown.
+    WHERE (
+        (samples.sample_collection = 'EUS' AND neomatch_visit_1a.organoid_growth_pre_therapeutic = 'NO')
+        OR (samples.sample_collection = 'OP' AND neomatch_visit_2a.organoid_growth_surgery = 'NO')
+    ) IS NOT TRUE
 ),
 metpredict_patient_ids AS (
     -- A patient counts as a MetPredict patient if they have a VISIT-1 or at least one organoid.

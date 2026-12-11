@@ -58,6 +58,18 @@ if InInitialPopulation then [Observation: Code '55233-1' from loinc] else {} as 
 define function AnalysisMethodCode(observation FHIR.Observation):
 observation.value.coding.where(system = 'http://dktk.dkfz.de/fhir/onco/core/CodeSystem/AnalysemethodeCS').code.first()
 
+define AnalysisMethodWesRnaseq:
+InInitialPopulation and exists ([Observation: Code '55233-1' from loinc] O where O.value.coding.where(system = 'http://dktk.dkfz.de/fhir/onco/core/CodeSystem/AnalysemethodeCS').code contains 'wes') and exists ([Observation: Code '55233-1' from loinc] O where O.value.coding.where(system = 'http://dktk.dkfz.de/fhir/onco/core/CodeSystem/AnalysemethodeCS').code contains 'rnaseq')
+
+define AnalysisMethodWesRnaseqCode:
+'wes+rnaseq'
+
+define AnalysisMethodWgsRnaseq:
+InInitialPopulation and exists ([Observation: Code '55233-1' from loinc] O where O.value.coding.where(system = 'http://dktk.dkfz.de/fhir/onco/core/CodeSystem/AnalysemethodeCS').code contains 'wgs') and exists ([Observation: Code '55233-1' from loinc] O where O.value.coding.where(system = 'http://dktk.dkfz.de/fhir/onco/core/CodeSystem/AnalysemethodeCS').code contains 'rnaseq')
+
+define AnalysisMethodWgsRnaseqCode:
+'wgs+rnaseq'
+
 define InInitialPopulation:
 ((((((exists from [Condition] C
 where C.bodySite.coding contains Code 'L' from bodySite))))))

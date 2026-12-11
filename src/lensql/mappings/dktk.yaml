@@ -1,0 +1,256 @@
+fields:
+  gender:
+    type: values
+    cql: "{{this}}.gender in {{value}}"
+  vitalStatus:
+    type: values
+    cql: |
+      exists([Observation: Code '75186-7' from loinc] O
+        where exists(((O.value as CodeableConcept).coding) C where C.code in {{value}}))
+  pseudo_projects:
+    type: values
+    cql: |
+      exists({{this}}.extension E
+        where exists(({{value}}) V where E.url = 'http://dktk.dkfz.de/fhir/projects/' + V))
+
+scopes:
+  diagnosis:
+    resource_type: Condition
+    temporal_date: "FHIRHelpers.ToDateTime({{this}}.onset as FHIR.dateTime)"
+    fields:
+      # C34 also matches its subcodes C34.0, C34.1, ...
+      diagnosis:
+        type: values
+        cql: |
+          exists({{this}}.code.coding C
+            where C.system = 'http://fhir.de/CodeSystem/bfarm/icd-10-gm'
+              and exists(({{value}}) V where C.code = V or StartsWith(C.code, V + '.')))
+      conditionLocalization:
+        type: values
+        cql: |
+          exists({{this}}.bodySite.coding C
+            where C.system = 'urn:oid:2.16.840.1.113883.6.43.1' and C.code in {{value}})
+      bodySite:
+        type: values
+        cql: |
+          exists({{this}}.bodySite.coding C
+            where C.system = 'http://dktk.dkfz.de/fhir/onco/core/CodeSystem/SeitenlokalisationCS'
+              and C.code in {{value}})
+      # Histology and grading are Observations pointing at the diagnosis
+      morphology:
+        type: values
+        cql: |
+          exists([Observation: Code '59847-4' from loinc] O
+            where exists(O.focus F where F.reference = 'Condition/' + {{this}}.id)
+              and exists(((O.value as CodeableConcept).coding) C where C.code in {{value}}))
+      grading:
+        type: values
+        cql: |
+          exists([Observation: Code '59542-1' from loinc] O
+            where exists(O.focus F where F.reference = 'Condition/' + {{this}}.id)
+              and exists(((O.value as CodeableConcept).coding) C where C.code in {{value}}))
+      year_of_diagnosis:
+        type: range
+        cql: "(year from FHIRHelpers.ToDateTime({{this}}.onset as FHIR.dateTime)) between {{min}} and {{max}}"
+      age_at_diagnosis:
+        type: range
+        cql: "AgeInYearsAt(FHIRHelpers.ToDateTime({{this}}.onset as FHIR.dateTime)) between {{min}} and {{max}}"
+
+  tnm:
+    resource_type: Observation
+    # Clinical and pathological TNM
+    filter: "{{this}}.code.coding.code contains '21908-9' or {{this}}.code.coding.code contains '21902-2'"
+    temporal_date: "FHIRHelpers.ToDateTime({{this}}.effective as FHIR.dateTime)"
+    fields:
+      uiccstadium:
+        type: values
+        cql: "exists((({{this}}.value as CodeableConcept).coding) C where C.code in {{value}})"
+      # Each component in its clinical and its pathological LOINC code
+      TNM-T:
+        type: values
+        cql: |
+          exists({{this}}.component C
+            where (C.code.coding.code contains '21905-5' or C.code.coding.code contains '21899-0')
+              and exists(((C.value as CodeableConcept).coding) V where V.code in {{value}}))
+      TNM-N:
+        type: values
+        cql: |
+          exists({{this}}.component C
+            where (C.code.coding.code contains '21906-3' or C.code.coding.code contains '21900-6')
+              and exists(((C.value as CodeableConcept).coding) V where V.code in {{value}}))
+      TNM-M:
+        type: values
+        cql: |
+          exists({{this}}.component C
+            where (C.code.coding.code contains '21907-1' or C.code.coding.code contains '21901-4')
+              and exists(((C.value as CodeableConcept).coding) V where V.code in {{value}}))
+      TNM-m-Symbol:
+        type: values
+        cql: |
+          exists({{this}}.component C
+            where C.code.coding.code contains '42030-7'
+              and exists(((C.value as CodeableConcept).coding) V where V.code in {{value}}))
+      TNM-y-Symbol:
+        type: values
+        cql: |
+          exists({{this}}.component C
+            where C.code.coding.code contains '59479-6'
+              and exists(((C.value as CodeableConcept).coding) V where V.code in {{value}}))
+      TNM-r-Symbol:
+        type: values
+        cql: |
+          exists({{this}}.component C
+            where C.code.coding.code contains '21983-2'
+              and exists(((C.value as CodeableConcept).coding) V where V.code in {{value}}))
+
+  # One Observation per metastasis, reported with the diagnosis or a follow-up
+  metastasis:
+    resource_type: Observation
+    filter: "{{this}}.code.coding.code contains '21907-1'"
+    temporal_date: "FHIRHelpers.ToDateTime({{this}}.effective as FHIR.dateTime)"
+    fields:
+      localization_metastases:
+        type: values
+        cql: "exists({{this}}.bodySite.coding C where C.code in {{value}})"
+
+  # A follow-up report, whose findings are the four statuses below
+  followUp:
+    resource_type: ClinicalImpression
+    temporal_date: "FHIRHelpers.ToDateTime({{this}}.effective as FHIR.dateTime)"
+    fields:
+      responseOverTime:
+        type: values
+        cql: |
+          exists([Observation: Code '21976-6' from loinc] O
+            where exists({{this}}.finding F where F.itemReference.reference = 'Observation/' + O.id)
+              and exists(((O.value as CodeableConcept).coding) C where C.code in {{value}}))
+      localRegionalRecurrence:
+        type: values
+        cql: |
+          exists([Observation: Code 'LA4583-6' from loinc] O
+            where exists({{this}}.finding F where F.itemReference.reference = 'Observation/' + O.id)
+              and exists(((O.value as CodeableConcept).coding) C where C.code in {{value}}))
+      lymphNodeRecurrence:
+        type: values
+        cql: |
+          exists([Observation: Code 'LA4370-8' from loinc] O
+            where exists({{this}}.finding F where F.itemReference.reference = 'Observation/' + O.id)
+              and exists(((O.value as CodeableConcept).coding) C where C.code in {{value}}))
+      distantMetastases:
+        type: values
+        cql: |
+          exists([Observation: Code 'LA4226-2' from loinc] O
+            where exists({{this}}.finding F where F.itemReference.reference = 'Observation/' + O.id)
+              and exists(((O.value as CodeableConcept).coding) C where C.code in {{value}}))
+
+  surgery:
+    resource_type: Procedure
+    filter: "exists({{this}}.category.coding C where C.code = 'OP')"
+    temporal_date: "FHIRHelpers.ToDateTime({{this}}.performed as FHIR.dateTime)"
+    fields:
+      local_assessment_residual_tumor:
+        type: values
+        cql: |
+          exists({{this}}.outcome.coding C
+            where C.system = 'http://dktk.dkfz.de/fhir/onco/core/CodeSystem/LokaleBeurteilungResidualstatusCS'
+              and C.code in {{value}})
+
+  # One Procedure per irradiation, dated by its start, and one for the whole
+  # radiotherapy without a date
+  radiotherapy:
+    resource_type: Procedure
+    filter: "exists({{this}}.category.coding C where C.code = 'ST')"
+    temporal_date: "FHIRHelpers.ToDateTime(({{this}}.performed as FHIR.Period).start)"
+    fields:
+      # A stand-in until radiotherapy has criteria of its own: true for every
+      # radiotherapy
+      radiotherapy_present:
+        type: values
+        cql: "true"
+
+  # Systemic therapy, dated by its start
+  systemicTherapy:
+    resource_type: MedicationStatement
+    temporal_date: "FHIRHelpers.ToDateTime(({{this}}.effective as FHIR.Period).start)"
+    fields:
+      medicationStatement:
+        type: values
+        cql: "exists({{this}}.category.coding C where C.code in {{value}})"
+
+  specimen:
+    resource_type: Specimen
+    temporal_date: "FHIRHelpers.ToDateTime({{this}}.collection.collected as FHIR.dateTime)"
+    fields:
+      sample_kind:
+        type: values
+        cql: "exists({{this}}.type.coding C where C.code in {{value}})"
+
+  molecularMarker:
+    resource_type: Observation
+    filter: "{{this}}.code.coding.code contains '69548-6'"
+    temporal_date: "FHIRHelpers.ToDateTime({{this}}.effective as FHIR.dateTime)"
+    fields:
+      # Some sites report a gene as "GENE||c.35G>A||p.G12D||Exon 2", so a gene
+      # also matches codes starting with it and "|"
+      observationMolecularMarkerName:
+        type: values
+        cql: |
+          exists({{this}}.component C
+            where C.code.coding.code contains '48018-6'
+              and exists(((C.value as CodeableConcept).coding) V
+                where exists(({{value}}) G where V.code = G or StartsWith(V.code, G + '|'))))
+      observationMolecularMarkerVariantCode:
+        type: values
+        cql: "exists((({{this}}.value as CodeableConcept).coding) C where C.code in {{value}})"
+      observationMolecularMarkerEnsemblID:
+        type: values
+        cql: |
+          exists({{this}}.component C
+            where C.code.coding.code contains '81249-5'
+              and (C.value as FHIR.string).value in {{value}})
+
+  # The analyses (WGS, WES, …) done for a patient; obds2fhir writes none
+  omics:
+    resource_type: Observation
+    filter: "{{this}}.code.coding.code contains '55233-1'"
+    temporal_date: "FHIRHelpers.ToDateTime({{this}}.effective as FHIR.dateTime)"
+    fields:
+      analysis_method:
+        type: values
+        cql: "exists((({{this}}.value as CodeableConcept).coding) C where C.code in {{value}})"
+
+counts:
+  patients:
+    resource_type: Patient
+  diagnoses:
+    resource_type: Condition
+  specimen:
+    resource_type: Specimen
+
+stratifiers:
+  gender:
+    resource_type: Patient
+    cql: "{{this}}.gender"
+  age:
+    resource_type: Patient
+    cql: |
+      case
+        when AgeInYears() < 20 then '0-19'
+        when AgeInYears() < 40 then '20-39'
+        when AgeInYears() < 60 then '40-59'
+        when AgeInYears() < 80 then '60-79'
+        else '80+'
+      end
+  diagnosis:
+    resource_type: Condition
+    cql: "{{this}}.code.coding.where(system = 'http://fhir.de/CodeSystem/bfarm/icd-10-gm').code.first()"
+  sample_kind:
+    resource_type: Specimen
+    cql: "{{this}}.type.coding.code.first()"
+
+sensitivity:
+  Condition: 3
+  Specimen: 20
+
+code_systems:
+  loinc: http://loinc.org
