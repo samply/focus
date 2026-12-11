@@ -282,4 +282,66 @@ mod test {
         let json = serde_json::to_value(event).unwrap();
         assert!(json.get("error").is_none());
     }
+
+    #[test]
+    fn test_append_event_writes_one_json_line_per_event() {
+        let path = std::env::temp_dir().join(format!(
+            "focus-metrics-test-{}-{}.jsonl",
+            std::process::id(),
+            Utc::now().timestamp_nanos_opt().unwrap()
+        ));
+
+        let mut totals = BTreeMap::new();
+        totals.insert("patient".to_string(), 120);
+        append_event(
+            SearchEvent {
+                task_id: "task-1".into(),
+                from: "spot.proxy1.broker".into(),
+                project: "bbmri".into(),
+                status: "succeeded".into(),
+                outcome: Outcome::Success.as_str().into(),
+                criteria: vec![Criterion {
+                    key: "gender".into(),
+                    operator: "Equals".into(),
+                    values: vec!["male".into()],
+                }],
+                result: Some(ResultCounts {
+                    totals,
+                    facets: BTreeMap::new(),
+                }),
+                ..Default::default()
+            },
+            &path,
+        );
+        append_event(
+            SearchEvent {
+                task_id: "task-2".into(),
+                status: "perm_failed".into(),
+                outcome: Outcome::Failed.as_str().into(),
+                error: Some("Cannot parse query.".into()),
+                ..Default::default()
+            },
+            &path,
+        );
+
+        let contents = std::fs::read_to_string(&path).unwrap();
+        std::fs::remove_file(&path).unwrap();
+
+        let lines: Vec<&str> = contents.lines().collect();
+        assert_eq!(lines.len(), 2);
+        let first: SearchEvent = serde_json::from_str(lines[0]).unwrap();
+        let second: SearchEvent = serde_json::from_str(lines[1]).unwrap();
+
+        assert_eq!(first.task_id, "task-1");
+        assert_eq!(first.criteria[0].key, "gender");
+        assert_eq!(first.criteria[0].values, vec!["male"]);
+        assert_eq!(first.result.unwrap().totals["patient"], 120);
+        // append_event stamps the event with the current time.
+        assert!(chrono::DateTime::parse_from_rfc3339(&first.timestamp).is_ok());
+
+        assert_eq!(second.task_id, "task-2");
+        assert_eq!(second.status, "perm_failed");
+        assert_eq!(second.error.as_deref(), Some("Cannot parse query."));
+        assert!(second.result.is_none());
+    }
 }
