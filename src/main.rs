@@ -53,7 +53,7 @@ use tracing::{debug, error, info, trace, warn};
 type SearchQuery = String;
 type Obfuscated = bool;
 type QueryResult = String;
-type CachedCounts = Option<metrics::ResultCounts>;
+type CachedCounts = Option<transformed::Transformed>;
 type BeamTask = TaskRequest<String>;
 type BeamResult = TaskResult<beam_lib::RawString>;
 
@@ -688,18 +688,11 @@ async fn run_cql_query(
         transform,
     )) {
         QueryResultCacheOutcome::Cached(result, counts) => {
+            let elapsed = started.elapsed().as_millis() as u64;
             record_search_event(metrics::SearchEvent {
-                task_id: task.id.to_string(),
-                from: task.from.to_string(),
-                project: cql_flavour.clone(),
-                flavour: flavour.to_string(),
-                processing_ms: started.elapsed().as_millis() as u64,
                 cached: true,
-                status: "succeeded".into(),
-                outcome: metrics::Outcome::Success.as_str().into(),
-                criteria: criteria.clone(),
                 result: counts.clone(),
-                ..Default::default()
+                ..search_event(task, &cql_flavour, flavour, criteria, elapsed)
             });
             return Ok(beam::beam_result::succeeded(
                 CONFIG.beam_app_id_long.clone(),
@@ -725,7 +718,10 @@ async fn run_cql_query(
 
     trace!("MeasureReport with unobfuscated values: {}", &cql_result);
 
-    let true_counts = metrics::extract_result_counts(&serde_json::from_str(&cql_result)?);
+    // For the metrics file; a report focus cannot read fails further down.
+    let true_counts = serde_json::from_str(&cql_result)
+        .ok()
+        .and_then(|report| mr::transform_lens(report).ok());
 
     let cql_result_new: String = match obfuscate {
         true => obfuscate_counts_mr(
@@ -788,22 +784,14 @@ async fn run_cql_query(
         query_result_cache.lock().await.insert(
             (encoded_query.to_string(), obfuscate, transform),
             result_string.clone(),
-            Some(true_counts.clone()),
+            true_counts.clone(),
         );
     }
 
+    let elapsed = started.elapsed().as_millis() as u64;
     record_search_event(metrics::SearchEvent {
-        task_id: task.id.to_string(),
-        from: task.from.to_string(),
-        project: cql_flavour.clone(),
-        flavour: flavour.to_string(),
-        processing_ms: started.elapsed().as_millis() as u64,
-        cached: false,
-        status: "succeeded".into(),
-        outcome: metrics::Outcome::Success.as_str().into(),
-        criteria,
-        result: Some(true_counts),
-        ..Default::default()
+        result: true_counts,
+        ..search_event(task, &cql_flavour, flavour, criteria, elapsed)
     });
 
     let result = beam_result(task.to_owned(), result_string).unwrap_or_else(|e| {
@@ -816,6 +804,27 @@ async fn run_cql_query(
     });
 
     Ok(result)
+}
+
+/// A succeeded, uncached search event without counts, holding the fields that
+/// every event shares. Callers override the rest.
+fn search_event(
+    task: &BeamTask,
+    project: &str,
+    flavour: &str,
+    criteria: Vec<metrics::Criterion>,
+    processing_ms: u64,
+) -> metrics::SearchEvent {
+    metrics::SearchEvent {
+        task_id: task.id.to_string(),
+        from: task.from.to_string(),
+        project: project.to_string(),
+        flavour: flavour.to_string(),
+        processing_ms,
+        status: "succeeded".into(),
+        criteria,
+        ..Default::default()
+    }
 }
 
 /// Logs a one-line summary of a search, and appends the full search event to
@@ -896,18 +905,9 @@ pub(crate) fn record_failed_search(task: &BeamTask, processing_ms: u64, error: &
         .unwrap_or_default();
 
     record_search_event(metrics::SearchEvent {
-        task_id: task.id.to_string(),
-        from: task.from.to_string(),
-        project: metadata.project,
-        flavour,
-        processing_ms,
-        cached: false,
         status: "perm_failed".into(),
-        outcome: metrics::Outcome::Failed.as_str().into(),
         error: Some(error.to_string()),
-        criteria,
-        result: None,
-        ..Default::default()
+        ..search_event(task, &metadata.project, &flavour, criteria, processing_ms)
     });
 }
 

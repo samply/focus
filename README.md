@@ -84,7 +84,7 @@ For a full record of every search, set the optional variable `METRICS_FILE`:
 METRICS_FILE = "/metrics/metrics.jsonl" # Path to a file to which every search is appended as one JSON line; if not set, no file is written
 ```
 
-Each line holds the search's timestamp, task id, sender, project, CQL flavour, processing time, whether it was cached, its status and outcome, a generic error message for failures, its criteria and its result counts. The `criteria` are a list of the conditions the query used, each with its exact values; the AND/OR structure of the query is not kept. The result counts are exact, *before* obfuscation.
+Each line holds the search's timestamp, task id, sender, project, CQL flavour, processing time, whether it was cached, its status, a generic error message for failures, its criteria and its result counts. The `criteria` are a list of the conditions the query used, each with its exact values; the AND/OR structure of the query is not kept. The result counts have the same shape as the counts Lens receives (`totals` per group and `stratifiers` per facet), but are exact, *before* obfuscation.
 
 The file therefore contains sensitive data. Focus creates it readable only by its owner, but it is never rotated or shortened: put it on a host directory mounted into the container (otherwise it is lost when the container is recreated), and rotate it on the host, e.g. with `logrotate`. Focus opens the file anew for every search, so renaming it is safe.
 

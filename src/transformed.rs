@@ -7,7 +7,7 @@ pub type Totals = BTreeMap<String, u64>;
 
 pub type Stratifiers = BTreeMap<String, Facets>; //group or a collection of all stratifiers on the same level
 
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct Transformed {
     pub stratifiers: Stratifiers,
     pub totals: Totals,

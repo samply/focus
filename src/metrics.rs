@@ -1,4 +1,3 @@
-use std::collections::BTreeMap;
 use std::fs::OpenOptions;
 use std::io::Write;
 use std::path::PathBuf;
@@ -8,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use tracing::{error, warn};
 
 use crate::ast;
-use crate::mr::MeasureReport;
+use crate::transformed::Transformed;
 
 /// A single search event recorded by Focus for site-internal metrics.
 ///
@@ -28,7 +27,6 @@ pub struct SearchEvent {
     /// Final Beam-compatible status of the task (for example `succeeded` or
     /// `perm_failed`).
     pub status: String,
-    pub outcome: String,
     /// Safe, user-facing error description. Raw internal errors are not
     /// recorded because they may contain sensitive query or response data.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -39,7 +37,9 @@ pub struct SearchEvent {
     /// OR of search bars, each an AND of categories whose values are ORed, so
     /// the list is unambiguous only for searches from a single search bar.
     pub criteria: Vec<Criterion>,
-    pub result: Option<ResultCounts>,
+    /// The *unobfuscated* result counts, in the shape Lens receives them:
+    /// totals per group (e.g. `patient`) and facet counts per stratifier.
+    pub result: Option<Transformed>,
 }
 
 impl SearchEvent {
@@ -73,32 +73,6 @@ pub struct Criterion {
     pub key: String,
     pub operator: String,
     pub values: Vec<String>,
-}
-
-/// Unobfuscated result counts extracted from the MeasureReport.
-#[derive(Serialize, Deserialize, Debug, Clone, Default)]
-pub struct ResultCounts {
-    /// Total counts per group, keyed by group code text (e.g. "patient").
-    pub totals: BTreeMap<String, u64>,
-    /// Facet distributions per group, keyed by `"<group>|<facet code>"`.
-    pub facets: BTreeMap<String, BTreeMap<String, u64>>,
-}
-
-/// A per-record outcome tag, serialized into `SearchEvent.outcome`.
-#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
-#[serde(rename_all = "lowercase")]
-pub enum Outcome {
-    Success,
-    Failed,
-}
-
-impl Outcome {
-    pub fn as_str(&self) -> &'static str {
-        match self {
-            Outcome::Success => "success",
-            Outcome::Failed => "failed",
-        }
-    }
 }
 
 /// Extracts the criteria from an AST, preserving exact values but not the
@@ -154,37 +128,6 @@ fn condition_values(value: &ast::ConditionValue) -> Vec<String> {
     }
 }
 
-/// Extracts the unobfuscated counts from a MeasureReport.
-pub fn extract_result_counts(measure_report: &MeasureReport) -> ResultCounts {
-    let mut counts = ResultCounts::default();
-    for group in &measure_report.group {
-        let group_code = group.code.text.clone();
-        if let Some(first) = group.population.first() {
-            counts.totals.insert(group_code.clone(), first.count);
-        }
-        for stratifier in &group.stratifier {
-            let facet_code = stratifier
-                .code
-                .first()
-                .map(|c| c.text.clone())
-                .unwrap_or_default();
-            let key = format!("{}|{}", group_code, facet_code);
-            let mut values = BTreeMap::new();
-            if let Some(strata) = &stratifier.stratum {
-                for stratum in strata {
-                    if let Some(pop) = stratum.population.first() {
-                        values.insert(stratum.value.text.clone(), pop.count);
-                    }
-                }
-            }
-            if !values.is_empty() {
-                counts.facets.insert(key, values);
-            }
-        }
-    }
-    counts
-}
-
 /// Appends a `SearchEvent` as a single JSON line to the metrics file.
 pub fn append_event(mut event: SearchEvent, path: &PathBuf) {
     event.timestamp = format_now();
@@ -226,6 +169,8 @@ fn format_now() -> String {
 #[cfg(test)]
 mod test {
     use super::*;
+    use std::collections::BTreeMap;
+
     use crate::ast::{
         Ast, Child, Condition, ConditionType, ConditionValue, NumRange, Operand, Operation,
     };
@@ -281,44 +226,6 @@ mod test {
     }
 
     #[test]
-    fn test_extract_result_counts_from_fixture() {
-        let raw = include_str!("../resources/test/measure_report_bbmri.json");
-        let mr: MeasureReport = serde_json::from_str(raw).unwrap();
-        let counts = extract_result_counts(&mr);
-        assert!(!counts.totals.is_empty());
-        // Prism used "patient" for catalogue, Lens uses "patients"
-        assert!(counts.totals.contains_key("patients"));
-    }
-
-    #[test]
-    fn test_failure_event_serializes_status_and_safe_error() {
-        let event = SearchEvent {
-            status: "perm_failed".into(),
-            outcome: Outcome::Failed.as_str().into(),
-            error: Some("Cannot parse query.".into()),
-            ..Default::default()
-        };
-
-        let json = serde_json::to_value(event).unwrap();
-        assert_eq!(json["status"], "perm_failed");
-        assert_eq!(json["outcome"], "failed");
-        assert_eq!(json["error"], "Cannot parse query.");
-        assert!(json["result"].is_null());
-    }
-
-    #[test]
-    fn test_success_event_omits_error() {
-        let event = SearchEvent {
-            status: "succeeded".into(),
-            outcome: Outcome::Success.as_str().into(),
-            ..Default::default()
-        };
-
-        let json = serde_json::to_value(event).unwrap();
-        assert!(json.get("error").is_none());
-    }
-
-    #[test]
     fn test_summary_leaves_out_criteria_values_and_counts() {
         let mut totals = BTreeMap::new();
         totals.insert("patient".to_string(), 4321);
@@ -340,9 +247,9 @@ mod test {
                     values: vec!["male".into()],
                 },
             ],
-            result: Some(ResultCounts {
+            result: Some(Transformed {
                 totals,
-                facets: BTreeMap::new(),
+                stratifiers: BTreeMap::new(),
             }),
             ..Default::default()
         };
@@ -389,15 +296,14 @@ mod test {
                 from: "spot.proxy1.broker".into(),
                 project: "bbmri".into(),
                 status: "succeeded".into(),
-                outcome: Outcome::Success.as_str().into(),
                 criteria: vec![Criterion {
                     key: "gender".into(),
                     operator: "Equals".into(),
                     values: vec!["male".into()],
                 }],
-                result: Some(ResultCounts {
+                result: Some(Transformed {
                     totals,
-                    facets: BTreeMap::new(),
+                    stratifiers: BTreeMap::new(),
                 }),
                 ..Default::default()
             },
@@ -407,7 +313,6 @@ mod test {
             SearchEvent {
                 task_id: "task-2".into(),
                 status: "perm_failed".into(),
-                outcome: Outcome::Failed.as_str().into(),
                 error: Some("Cannot parse query.".into()),
                 ..Default::default()
             },
@@ -426,6 +331,8 @@ mod test {
 
         let lines: Vec<&str> = contents.lines().collect();
         assert_eq!(lines.len(), 2);
+        // Only failures carry an error message.
+        assert!(!lines[0].contains("\"error\""));
         let first: SearchEvent = serde_json::from_str(lines[0]).unwrap();
         let second: SearchEvent = serde_json::from_str(lines[1]).unwrap();
 
