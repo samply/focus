@@ -13,9 +13,9 @@ mod exporter;
 mod flavours;
 mod graceful_shutdown;
 mod intermediate_rep;
-mod metrics;
 mod lensql;
 mod logger;
+mod metrics;
 mod mr;
 mod organization;
 mod task_processing;
@@ -47,7 +47,7 @@ use std::time::Instant;
 use std::{process::exit, time::Duration};
 
 use serde::{Deserialize, Serialize};
-use tracing::{debug, error, trace, warn};
+use tracing::{debug, error, info, trace, warn};
 
 // result cache
 type SearchQuery = String;
@@ -818,8 +818,10 @@ async fn run_cql_query(
     Ok(result)
 }
 
-/// Appends a search event to the configured metrics file, if any.
+/// Logs a one-line summary of a search, and appends the full search event to
+/// the configured metrics file, if any.
 fn record_search_event(event: metrics::SearchEvent) {
+    info!("{}", event.summary());
     if let Some(path) = &CONFIG.metrics_file {
         metrics::append_event(event, path);
     }
@@ -838,14 +840,11 @@ pub(crate) fn record_failed_search(task: &BeamTask, processing_ms: u64, error: &
         return;
     }
 
-    if CONFIG.metrics_file.is_none() {
-        return;
-    }
-
     let metadata: Metadata = serde_json::from_value(task.metadata.clone()).unwrap_or(Metadata {
         project: "default_obfuscation".to_string(),
         task_type: None,
         transform: Transform::None,
+        lensql_version: None,
     });
 
     if matches!(

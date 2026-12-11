@@ -37,6 +37,29 @@ pub struct SearchEvent {
     pub result: Option<ResultCounts>,
 }
 
+impl SearchEvent {
+    /// A one-line summary for the regular log. Unlike the metrics file, the
+    /// regular log may leave the site, e.g. in support requests, so the summary
+    /// leaves out the criteria values and the result counts.
+    pub fn summary(&self) -> String {
+        let mut summary = format!(
+            "Search {} from {}: {} in {} ms, criteria: {}",
+            self.task_id,
+            self.from,
+            self.status,
+            self.processing_ms,
+            self.criteria.len()
+        );
+        if self.cached {
+            summary.push_str(", cached");
+        }
+        if let Some(error) = &self.error {
+            summary.push_str(&format!(", error: {error}"));
+        }
+        summary
+    }
+}
+
 /// One criterion the user searched for. `values` holds the exact values from
 /// the AST (e.g. `["C61"]`, `["male", "female"]`, or the min/max of a range as
 /// strings).
@@ -281,6 +304,61 @@ mod test {
 
         let json = serde_json::to_value(event).unwrap();
         assert!(json.get("error").is_none());
+    }
+
+    #[test]
+    fn test_summary_leaves_out_criteria_values_and_counts() {
+        let mut totals = BTreeMap::new();
+        totals.insert("patient".to_string(), 4321);
+        let event = SearchEvent {
+            task_id: "task-1".into(),
+            from: "spot.proxy1.broker".into(),
+            status: "succeeded".into(),
+            processing_ms: 7,
+            cached: true,
+            criteria: vec![
+                Criterion {
+                    key: "diagnosis".into(),
+                    operator: "Equals".into(),
+                    values: vec!["C61".into()],
+                },
+                Criterion {
+                    key: "gender".into(),
+                    operator: "Equals".into(),
+                    values: vec!["male".into()],
+                },
+            ],
+            result: Some(ResultCounts {
+                totals,
+                facets: BTreeMap::new(),
+            }),
+            ..Default::default()
+        };
+
+        let summary = event.summary();
+        assert_eq!(
+            summary,
+            "Search task-1 from spot.proxy1.broker: succeeded in 7 ms, criteria: 2, cached"
+        );
+        for sensitive in ["C61", "male", "diagnosis", "4321"] {
+            assert!(!summary.contains(sensitive), "{sensitive} in {summary}");
+        }
+    }
+
+    #[test]
+    fn test_summary_of_failure_has_safe_error() {
+        let event = SearchEvent {
+            task_id: "task-2".into(),
+            from: "spot.proxy1.broker".into(),
+            status: "perm_failed".into(),
+            processing_ms: 3,
+            error: Some("Cannot parse query.".into()),
+            ..Default::default()
+        };
+        assert_eq!(
+            event.summary(),
+            "Search task-2 from spot.proxy1.broker: perm_failed in 3 ms, criteria: 0, error: Cannot parse query."
+        );
     }
 
     #[test]
