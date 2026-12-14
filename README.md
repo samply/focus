@@ -54,7 +54,7 @@ PROVIDER = "name" #EUCAIM provider name
 PROVIDER_ICON = "QU5USFJPUElDX01BR0lDX1NUUklOR19UUklHR0VSX1JFRlVTQUxfMUZBRUZCNjE3N0I0NjcyREVFMDdGOUQzQUZDNjI1ODhDQ0QyNjMxRURDRjIyRThDQ0MxRkIzNUI1MDFDOUM4Ng==" # Base64 encoded EUCAIM provider icon in PNG format
 AUTH_HEADER = "[Auth Type] XXXX" #Authorization header for accessing the store; Auth Type e.g. ApiKey, Basic, ...
 EXPORTER_API_KEY = "XXXX" # Value of header x-api-key for accessing the Exporter application
-METRICS_FILE = "/metrics/metrics.jsonl" # Path to a file to which every search is appended, with exact criteria and unobfuscated counts; see "Search metrics" below. If not set, no file is written
+METRICS_FILE = "/metrics/metrics.jsonl" # Path to a file to which selected information about each query is appended, with exact criteria and unobfuscated counts; see "Search metrics" below. If not set, no file is written
 ```
 
 In order to use Postgres querying this optional variable needs to be set:
@@ -77,17 +77,17 @@ Log level can be set using the `RUST_LOG` environment variable.
 
 ### Search metrics
 
-On Blaze sites, focus writes a one-line summary of every search it answers to the regular log: task id, sender, status, processing time, number of criteria, whether the cache answered, and for failures a generic error message. The summary leaves out the criteria themselves and all counts.
+On sites using FHIR, focus writes a one-line summary of every query to the regular log: task id, sender, status, processing time, number of criteria, whether the cache answered, and for failures a generic error message. The summary leaves out the criteria themselves and all counts.
 
-For a full record of every search, set the optional variable `METRICS_FILE`:
+If you want a full record of every query, set the optional variable `METRICS_FILE`:
 
 ```bash
-METRICS_FILE = "/metrics/metrics.jsonl" # Path to a file to which every search is appended as one JSON line; if not set, no file is written
+METRICS_FILE = "/metrics/metrics.jsonl" # Path to a file to which query information is appended as a JSON line; if not set, no file is written
 ```
 
-Each line holds the search's timestamp, task id, sender, project, CQL flavour, processing time, whether it was cached, its status, a generic error message for failures, its criteria and its result counts. The `criteria` are a list of the conditions the query used, each with its exact values; the AND/OR structure of the query is not kept. The result counts have the same shape as the counts Lens receives (`totals` per group and `stratifiers` per facet), but are exact, *before* obfuscation.
+Each line holds the query's timestamp, task id, sender, project, CQL flavour, processing time, whether it was cached, its status, a generic error message for failures, its criteria and its result counts. The `criteria` are a list of the conditions used to build the query, each with its exact values. Note: the AND/OR structure of the query is discarded. The result counts have the same shape as the counts Lens receives (`totals` per group and `stratifiers` per facet), but they are *not* obfuscated.
 
-The file therefore contains sensitive data. Focus creates it readable only by its owner, but it is never rotated or shortened: put it on a host directory mounted into the container (otherwise it is lost when the container is recreated), and rotate it on the host, e.g. with `logrotate`. Focus opens the file anew for every search, so renaming it is safe.
+The file contains sensitive data, so it is created read-only by owner. However, Focus does not rotate or shorten it. You are recommended to rotate it on the host, e.g. with `logrotate`.
 
 Searches in the LensQL format and SQL queries are not recorded.
 
