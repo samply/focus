@@ -93,32 +93,22 @@ neomatch_visit_2b AS (
     ) IS NOT TRUE
 ),
 metpredict_patient_ids AS (
-    -- A patient counts as a MetPredict patient if they have a VISIT-1 or at least one organoid.
-    -- Counting only VISIT-1 would report fewer patients than there are patients with organoids at
-    -- sites that don't deliver VISIT-1 data.
-    SELECT patient_pseudonym FROM metpredict_visit_1
-    UNION
-    SELECT patient_pseudonym FROM metpredict_visit_2b
+    -- Only patients with at least one grown organoid are counted.
+    SELECT DISTINCT patient_pseudonym FROM metpredict_visit_2b
 ),
 neomatch_patient_ids AS (
-    SELECT patient_pseudonym FROM neomatch_visit_1a
-    UNION
-    SELECT patient_pseudonym FROM neomatch_visit_2b
+    SELECT DISTINCT patient_pseudonym FROM neomatch_visit_2b
 ),
 patients AS (
-    SELECT DISTINCT ON (patient_pseudonym) patient_pseudonym, age_at_study_enrollment, gender
-    FROM (
-        SELECT patient_pseudonym, age_at_study_enrollment::numeric::int AS age_at_study_enrollment, gender, 1 AS priority FROM metpredict_visit_1
-        UNION ALL
-        SELECT patient_pseudonym, age_at_study_enrollment::numeric::int, gender, 1 FROM neomatch_visit_1a
-        UNION ALL
-        -- Patients that are only known from a VISIT-2B have neither age nor gender, but they must
-        -- still be counted so that the age and gender charts add up to the number of patients.
-        SELECT patient_pseudonym, NULL::int, NULL::text, 2 FROM metpredict_patient_ids
-        UNION ALL
-        SELECT patient_pseudonym, NULL::int, NULL::text, 2 FROM neomatch_patient_ids
-    ) AS combined
-    ORDER BY patient_pseudonym, priority
+    -- Age and gender come from VISIT-1 / VISIT-1A. Patients without one are still counted, with
+    -- unknown age and gender, so that the age and gender charts add up to the number of patients.
+    SELECT metpredict_patient_ids.patient_pseudonym, metpredict_visit_1.age_at_study_enrollment::numeric::int AS age_at_study_enrollment, metpredict_visit_1.gender
+    FROM metpredict_patient_ids
+    LEFT JOIN metpredict_visit_1 ON metpredict_patient_ids.patient_pseudonym = metpredict_visit_1.patient_pseudonym
+    UNION ALL
+    SELECT neomatch_patient_ids.patient_pseudonym, neomatch_visit_1a.age_at_study_enrollment::numeric::int, neomatch_visit_1a.gender
+    FROM neomatch_patient_ids
+    LEFT JOIN neomatch_visit_1a ON neomatch_patient_ids.patient_pseudonym = neomatch_visit_1a.patient_pseudonym
 )
 
 SELECT
