@@ -49,6 +49,13 @@ scopes:
           exists([Observation: Code '59542-1' from loinc] O
             where exists(O.focus F where F.reference = 'Condition/' + {{this}}.id)
               and exists(((O.value as CodeableConcept).coding) C where C.code in {{value}}))
+      # OncoTree is an Observation pointing at the diagnosis
+      oncotree:
+        type: values
+        cql: |
+          exists([Observation: Code '33731-1' from loinc] O
+            where exists(O.focus F where F.reference = 'Condition/' + {{this}}.id)
+              and exists(((O.value as CodeableConcept).coding) C where C.code in {{value}}))
       year_of_diagnosis:
         type: range
         cql: "(year from FHIRHelpers.ToDateTime({{this}}.onset as FHIR.dateTime)) between {{min}} and {{max}}"

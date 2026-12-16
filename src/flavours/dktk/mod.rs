@@ -105,6 +105,7 @@ pub static OBSERVATION_LOINC_CODES: LazyLock<HashMap<&'static str, &'static str>
         HashMap::from([
             ("grading", "59542-1"),
             ("morphology", "59847-4"),
+            ("oncotree", "33731-1"),
             ("responseOverTime", "21976-6"),
             ("localRegionalRecurrence", "LA4583-6"),
             ("lymphNodeRecurrence", "LA4370-8"),
@@ -133,6 +134,7 @@ pub static CRITERION_CODE_LISTS: LazyLock<HashMap<&'static str, Vec<&'static str
             ("procedure", vec!["Therapieart"]),
             ("medicationStatement", vec!["Therapieart"]),
             ("morphology", vec!["loinc", "morph"]),
+            ("oncotree", vec!["loinc"]),
             ("sample_kind", vec!["specimentype"]),
             (
                 "observationMolecularMarkerName",
@@ -191,7 +193,7 @@ pub static CQL_SNIPPETS: LazyLock<HashMap<(&'static str, CriterionRole), &'stati
         ),
         (
             ("pseudo_projects", CriterionRole::Query),
-            "exists ( Patient.extension E where E.url = 'http://dktk.dkfz.de/fhir/projects/{{C}}')",
+            "(exists ( Patient.extension E where E.url = 'http://dktk.dkfz.de/fhir/projects/{{C}}'))\nor (exists from [Specimen] S\nwhere exists ( S.identifier I where I.system = 'http://dktk.dkfz.de/fhir/projects/{{C}}'))",
         ),
         (
             ("diagnosis", CriterionRole::Query),
@@ -261,6 +263,10 @@ pub static CQL_SNIPPETS: LazyLock<HashMap<(&'static str, CriterionRole), &'stati
         ),
         (
             ("morphology", CriterionRole::Query),
+            observation,
+        ),
+        (
+            ("oncotree", CriterionRole::Query),
             observation,
         ),
         (

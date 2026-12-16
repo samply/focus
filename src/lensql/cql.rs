@@ -476,6 +476,22 @@ mod test {
     }
 
     #[test]
+    fn oncotree_and_icd10_share_one_diagnosis() {
+        // Both criteria sit in one scope, so they must hold for the same Condition.
+        let cql = cql(
+            "dktk",
+            r#"{"expression": {"kind": "exists", "scope": "diagnosis", "operand": {"kind": "and", "operands": [
+            {"kind": "values", "field": "diagnosis", "values": ["C49"]},
+            {"kind": "values", "field": "oncotree", "values": ["DDLS", "LIPO"]}]}}}"#,
+        )
+        .unwrap();
+        assert!(cql.contains("[Condition] Q where"));
+        assert!(cql.contains("Code '33731-1' from loinc"));
+        assert!(cql.contains("O.focus F where F.reference = 'Condition/' + Q.id"));
+        assert!(cql.contains("C.code in {'DDLS', 'LIPO'}"));
+    }
+
+    #[test]
     fn rejects_bad_queries() {
         assert!(rejection(
             "dktk",
