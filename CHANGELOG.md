@@ -1,3 +1,10 @@
+# Samply.Focus v0.28.1 2026-12-16
+
+## Minor
+
+* Public organoid dashboard: count only patients with a grown organoid
+
+
 # Samply.Focus v0.28.0 2026-12-10
 
 ## Major
