@@ -51,6 +51,20 @@ impl FromStr for Flavour {
 }
 
 impl Flavour {
+    /// Lowercase flavor identifier used in metrics.
+    pub fn name(&self) -> &'static str {
+        match self {
+            Flavour::Bbmri => "bbmri",
+            Flavour::Dktk => "dktk",
+            Flavour::Cce => "cce",
+            Flavour::Dhki => "dhki",
+            Flavour::Nngm => "nngm",
+            Flavour::Itcc => "itcc",
+            Flavour::Pscc => "pscc",
+            Flavour::Miabis => "miabis",
+        }
+    }
+
     pub fn get_code_lists(&self) -> &'static HashMap<&'static str, &'static str> {
         match self {
             Flavour::Bbmri => &bbmri::CODE_LISTS,
