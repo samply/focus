@@ -59,7 +59,7 @@ EXPORTER_API_KEY = "XXXX" # Value of header x-api-key for accessing the Exporter
 With `ENDPOINT_TYPE = "beacon"`, Focus counts people by asking the `individuals` endpoint of a Beacon v2. It has been built for MOLGENIS EMX2, and other Beacons are not tested.
 
 ```bash
-ENDPOINT_URL = "https://example.org/mydata/api/beacon" # The base address of the Beacon
+ENDPOINT_URL = "https://example.org/mydata/api/beacon" # The base address of the Beacon. Use the final address, because a redirect is an error
 AUTH_HEADER = "Bearer XXXX" # Sent as the Authorization header. Without it, Focus asks without sign-in
 ```
 

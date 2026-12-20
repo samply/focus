@@ -1,5 +1,3 @@
-// Counts people with a Beacon v2: a query from Lens in, one GET on `individuals` out.
-
 use std::time::Duration;
 
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
@@ -18,7 +16,7 @@ use crate::{BeamResult, BeamTask};
 
 const TIMEOUT: Duration = Duration::from_secs(30);
 
-// A Beacon can fail when one account sends several questions at once
+// MOLGENIS EMX2 can fail when one account sends several questions at once
 static ONE_AT_A_TIME: Mutex<()> = Mutex::const_new(());
 
 struct Beacon<'a> {
@@ -42,7 +40,7 @@ pub async fn run(task: &BeamTask) -> BeamResult {
     match answer(&task.body, &beacon).await {
         Ok(body) => beam_result::succeeded(from, to, task.id, BASE64.encode(body)),
         Err(Error::Rejected(message)) => {
-            warn!("Rejected query for Beacon: {message}");
+            warn!("Rejected query for Beacon: {message:?}");
             beam_result::perm_failed(from, to, task.id, message)
         }
         Err(Error::Failed(message)) => {
@@ -78,13 +76,20 @@ async fn count_individuals(beacon: &Beacon<'_>, params: &Params) -> Result<u64, 
     url.query_pairs_mut()
         .append_pair("requestedGranularity", "count")
         .extend_pairs(params);
-    let mut request = beacon.client.get(url).timeout(beacon.timeout);
+    let mut request = beacon.client.get(url.clone()).timeout(beacon.timeout);
     if let Some(value) = beacon.auth_header {
         request = request.header(AUTHORIZATION, value);
     }
 
     let _turn = ONE_AT_A_TIME.lock().await;
     let response = request.send().await.map_err(failed)?;
+    // A redirect to another host loses the sign-in, and an anonymous caller can get a 0
+    if response.url() != &url {
+        return Err(Error::Failed(format!(
+            "it redirected to {}, so set ENDPOINT_URL to the final address",
+            response.url()
+        )));
+    }
     if response.status() != StatusCode::OK {
         return Err(Error::Failed(format!("it answered {}", response.status())));
     }
@@ -128,7 +133,6 @@ fn translate(tree: &Operation) -> Result<Params, Error> {
     Ok(params)
 }
 
-/// The conditions of a tree in which all of them must hold.
 fn required_conditions(tree: &Operation) -> Result<Vec<&Condition>, Error> {
     let conditions = all_conditions(tree);
     if conditions.is_empty() {
@@ -192,8 +196,12 @@ fn all_conditions(tree: &Operation) -> Vec<&Condition> {
 
 /// Reads chromosome:position:ref:alt. A VCF file counts positions from 1, Beacon from 0.
 fn variant_params(value: &str) -> Option<Params> {
-    let [chromosome, position, reference, alternate] =
-        value.split(':').collect::<Vec<_>>().try_into().ok()?;
+    let [chromosome, position, reference, alternate] = value
+        .trim()
+        .split(':')
+        .collect::<Vec<_>>()
+        .try_into()
+        .ok()?;
     let name = chromosome.strip_prefix("chr").unwrap_or(chromosome);
     let is_chromosome =
         matches!(name, "X" | "Y" | "M" | "MT") || (1..=22).any(|n: u8| n.to_string() == name);
@@ -325,6 +333,7 @@ mod test {
             (group("OR", &[group("AND", &[])]), ""),
             (group("OR", &[group("AND", &[]), group("AND", &[])]), ""),
             (variant("chr19:44908684:T:C"), apoe),
+            (variant(" chr19:44908684:T:C "), apoe),
             (
                 variant("X:1:a:cg"),
                 "assemblyId=GRCh38&referenceName=X&start=0&referenceBases=A&alternateBases=CG",
@@ -359,7 +368,7 @@ mod test {
             equals("diagnosis", "C50.%"),
             equals("gender", "C50.2"),
             c50_1.replace("EQUALS", "NOT_EQUALS"),
-            group("AND", &[c50_1.clone()]),
+            group("AND", std::slice::from_ref(&c50_1)),
         ] {
             let tree = group("OR", &[c50.clone(), c50_1.clone(), other]);
             params(&tree).expect_err(&tree);
@@ -384,7 +393,10 @@ mod test {
                 "diagnosis",
             ),
             (
-                group("OR", &[group("AND", &[c50.clone()]), group("AND", &[])]),
+                group(
+                    "OR",
+                    &[group("AND", std::slice::from_ref(&c50)), group("AND", &[])],
+                ),
                 "diagnosis",
             ),
             (group("AND", &[c50.clone(), group("OR", &[])]), "diagnosis"),
@@ -531,7 +543,7 @@ mod test {
         for response in [
             http("500 Internal Server Error", SEVEN),
             http("400 Bad Request", SEVEN),
-            http("204 No Content", ""),
+            http("203 Non-Authoritative Information", SEVEN),
             http("200 OK", "<html>"),
             http("200 OK", r#"{"responseSummary":{"exists":false}}"#),
             http("200 OK", r#"{"responseSummary":{"numTotalResults":null}}"#),
@@ -543,6 +555,17 @@ mod test {
             let (result, _) = ask(FROM_PAGE, response.clone()).await;
             assert!(matches!(result, Err(Error::Failed(_))), "{response}");
         }
+    }
+
+    #[tokio::test]
+    async fn fails_when_beacon_redirects_because_that_can_drop_the_sign_in() {
+        let (other, _requests) = stand_in(http("200 OK", ZERO), Duration::ZERO);
+        let redirect = http("307 Temporary Redirect", "").replace(
+            "Content-Length",
+            &format!("Location: {other}\r\nContent-Length"),
+        );
+        let (result, _) = ask(FROM_PAGE, redirect).await;
+        assert!(matches!(result, Err(Error::Failed(_))));
     }
 
     #[tokio::test]
