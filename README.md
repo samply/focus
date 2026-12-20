@@ -35,7 +35,7 @@ BEAM_APP_ID_LONG = "app1.broker.example.com"
 
 ```bash
 RETRY_COUNT = "32" # The maximum number of retries for beam and blaze healthchecks; default value: 32
-ENDPOINT_TYPE = "blaze" # Type of the endpoint, allowed values: "blaze", "omop", "sql", "blaze-and-sql", "eucaim-api", "eucaim-sql", "eucaim-beacon", "lensql-passthrough"; default value: "blaze"
+ENDPOINT_TYPE = "blaze" # Type of the endpoint, allowed values: "blaze", "omop", "sql", "blaze-and-sql", "eucaim-api", "eucaim-sql", "eucaim-beacon", "lensql-passthrough", "beacon"; default value: "blaze"
 EXPORTER_URL = " https://exporter.site/"  # The exporter URL
 OBFUSCATE = "yes" # Should the results be obfuscated - the "master switch", allowed values: "yes", "no"; default value: "yes"
 OBFUSCATE_BELOW_10_MODE = "1" # The mode of obfuscating values below 10: 0 - return zero, 1 - return ten, 2 - obfuscate using Laplace distribution and rounding, has no effect if OBFUSCATE = "no"; default value: 1
@@ -55,6 +55,27 @@ PROVIDER_ICON = "QU5USFJPUElDX01BR0lDX1NUUklOR19UUklHR0VSX1JFRlVTQUxfMUZBRUZCNjE
 AUTH_HEADER = "[Auth Type] XXXX" #Authorization header for accessing the store; Auth Type e.g. ApiKey, Basic, ...
 EXPORTER_API_KEY = "XXXX" # Value of header x-api-key for accessing the Exporter application
 ```
+
+With `ENDPOINT_TYPE = "beacon"`, Focus counts people by asking the `individuals` endpoint of a Beacon v2. It has been built for MOLGENIS EMX2, and other Beacons are not tested.
+
+```bash
+ENDPOINT_URL = "https://example.org/mydata/api/beacon" # The base address of the Beacon
+AUTH_HEADER = "Bearer XXXX" # Sent as the Authorization header. Without it, Focus asks without sign-in
+```
+
+Focus understands these conditions in a query:
+
+| Key | Value | Sent to the Beacon |
+|---|---|---|
+| `genomic_variant` | chromosome, position, reference bases and alternate bases as in a VCF file on GRCh38, such as `chr19:44908684:T:C` | `assemblyId`, `referenceName`, `start` (the position minus 1), `referenceBases` and `alternateBases` |
+| `diagnosis` | one ICD-10 code, such as `G30.1` | `filters=ICD10:G30.1` |
+
+All conditions must hold. The task fails without a count if the query has another key, an OR of several conditions, or a second variant. It also fails if the Beacon answers with an error, takes longer than 30 seconds, or counts 0 people for a query without conditions.
+
+The Beacon itself must do two things:
+
+- Refuse a parameter or filter that it does not support. Focus cannot see that a Beacon ignored one, and would then report too many people. MOLGENIS EMX2 releases that cannot count people by variant ignore them.
+- Protect small counts. `OBFUSCATE` has no effect on this endpoint type, and Focus logs a warning when it is on.
 
 In order to use Postgres querying this optional variable needs to be set:
 ```bash

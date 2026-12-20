@@ -1,5 +1,6 @@
 mod ast;
 mod banner;
+mod beacon;
 mod beam;
 mod blaze;
 mod config;
@@ -229,7 +230,8 @@ async fn main_loop() -> ExitCode {
         EndpointType::Omop
         | EndpointType::EucaimApi
         | EndpointType::EucaimBeacon
-        | EndpointType::LensqlPassthrough => || async { true }.boxed(), // TODO health check
+        | EndpointType::LensqlPassthrough
+        | EndpointType::Beacon => || async { true }.boxed(), // TODO health check
         EndpointType::EucaimSql => || async { true }.boxed(),
         EndpointType::BlazeAndSql => || blaze::check_availability().boxed(),
         EndpointType::Sql => || async { true }.boxed(),
@@ -433,6 +435,7 @@ async fn process_task(
         EndpointType::LensqlPassthrough => Err(FocusError::QueryNotAllowed(
             "this site answers LensQL queries only".into(),
         )),
+        EndpointType::Beacon => Ok(beacon::run(task).await),
         EndpointType::Omop => {
             let decoded = util::base64_decode(&task.body)?;
             let intermediate_rep_query: intermediate_rep::IntermediateRepQuery =

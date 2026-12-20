@@ -28,6 +28,7 @@ pub enum EndpointType {
     BlazeAndSql,
     Sql,
     LensqlPassthrough, // endpoint is URL of a service answering LensQL itself, e.g. forager
+    Beacon,            // endpoint is base URL of a Beacon v2, e.g. https://example.org/api/beacon
 }
 
 impl fmt::Display for EndpointType {
@@ -41,6 +42,7 @@ impl fmt::Display for EndpointType {
             EndpointType::BlazeAndSql => write!(f, "blaze_and_sql"),
             EndpointType::Sql => write!(f, "sql"),
             EndpointType::LensqlPassthrough => write!(f, "lensql_passthrough"),
+            EndpointType::Beacon => write!(f, "beacon"),
         }
     }
 }
@@ -245,6 +247,9 @@ impl Config {
             return Err(FocusError::ConfigurationError(
                 "`lensql_passthrough` endpoint type does not support obfuscation.".to_string(),
             ));
+        }
+        if cli_args.endpoint_type == EndpointType::Beacon && cli_args.obfuscate != Obfuscate::No {
+            warn!("The `beacon` endpoint type does not obfuscate. Counts go out as the Beacon gives them, so the Beacon must protect small counts.");
         }
         let client = prepare_reqwest_client(&tls_ca_certificates)?;
         let config = Config {
