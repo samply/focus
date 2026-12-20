@@ -131,15 +131,53 @@ fn translate(tree: &Operation) -> Result<Params, Error> {
 /// The conditions of a tree in which all of them must hold.
 fn required_conditions(tree: &Operation) -> Result<Vec<&Condition>, Error> {
     let conditions = all_conditions(tree);
-    if conditions.is_empty() || !has_choice(tree) {
+    if conditions.is_empty() {
         return Ok(conditions);
     }
-    let mut keys: Vec<&str> = conditions.iter().map(|c| c.key.as_str()).collect();
-    keys.dedup();
-    Err(Error::Rejected(format!(
-        "{}: OR is not supported",
-        keys.join(", ")
-    )))
+    without_or(tree).ok_or_else(|| {
+        let mut keys: Vec<&str> = conditions.iter().map(|c| c.key.as_str()).collect();
+        keys.dedup();
+        Error::Rejected(format!("{}: OR is not supported", keys.join(", ")))
+    })
+}
+
+fn without_or(tree: &Operation) -> Option<Vec<&Condition>> {
+    if tree.operand == Operand::Or && tree.children.len() != 1 {
+        return Some(vec![diagnosis_with_subcodes(&tree.children)?]);
+    }
+    let mut conditions = Vec::new();
+    for child in &tree.children {
+        match child {
+            Child::Condition(condition) => conditions.push(condition),
+            Child::Operation(operation) => conditions.extend(without_or(operation)?),
+        }
+    }
+    Some(conditions)
+}
+
+/// The diagnosis of which all others are subcodes. Beacon counts the subcodes of a code too.
+fn diagnosis_with_subcodes(choices: &[Child]) -> Option<&Condition> {
+    let mut codes = Vec::new();
+    for choice in choices {
+        match choice {
+            Child::Condition(
+                condition @ Condition {
+                    key,
+                    type_: ConditionType::Equals,
+                    value: ConditionValue::String(code),
+                },
+            ) if key == "diagnosis" && is_icd10(code) => codes.push((condition, code)),
+            _ => return None,
+        }
+    }
+    codes
+        .iter()
+        .find(|(_, parent)| {
+            codes
+                .iter()
+                .all(|(_, code)| code.split('.').next() == Some(parent.as_str()))
+        })
+        .map(|(condition, _)| *condition)
 }
 
 fn all_conditions(tree: &Operation) -> Vec<&Condition> {
@@ -150,14 +188,6 @@ fn all_conditions(tree: &Operation) -> Vec<&Condition> {
             Child::Operation(operation) => all_conditions(operation),
         })
         .collect()
-}
-
-fn has_choice(tree: &Operation) -> bool {
-    (tree.operand == Operand::Or && tree.children.len() != 1)
-        || tree
-            .children
-            .iter()
-            .any(|child| matches!(child, Child::Operation(operation) if has_choice(operation)))
 }
 
 /// Reads chromosome:position:ref:alt. A VCF file counts positions from 1, Beacon from 0.
@@ -312,6 +342,31 @@ mod test {
             ),
         ] {
             assert_eq!(params(&tree).as_deref(), Ok(expected), "{tree}");
+        }
+    }
+
+    #[test]
+    fn sends_one_code_for_an_or_of_a_diagnosis_and_its_own_subcodes() {
+        // As posted by the Sample Locator for its suggestion `C50.%`
+        let from_page = r#"{"operand":"OR","children":[{"operand":"AND","children":[{"key":"diagnosis","operand":"OR","children":[{"operand":"OR","key":"diagnosis","children":[{"key":"diagnosis","type":"EQUALS","value":"C50"},{"key":"diagnosis","type":"EQUALS","value":"C50.0"},{"key":"diagnosis","type":"EQUALS","value":"C50.1"},{"key":"diagnosis","type":"EQUALS","value":"C50.2"},{"key":"diagnosis","type":"EQUALS","value":"C50.3"},{"key":"diagnosis","type":"EQUALS","value":"C50.4"},{"key":"diagnosis","type":"EQUALS","value":"C50.5"},{"key":"diagnosis","type":"EQUALS","value":"C50.6"},{"key":"diagnosis","type":"EQUALS","value":"C50.8"},{"key":"diagnosis","type":"EQUALS","value":"C50.9"}]}]}]}]}"#;
+        assert_eq!(params(from_page).as_deref(), Ok("filters=ICD10:C50"));
+
+        let c50 = equals("diagnosis", "C50");
+        let c50_1 = equals("diagnosis", "C50.1");
+        for other in [
+            equals("diagnosis", "C61"),
+            equals("diagnosis", "C501"),
+            equals("diagnosis", "C50.%"),
+            equals("gender", "C50.2"),
+            c50_1.replace("EQUALS", "NOT_EQUALS"),
+            group("AND", &[c50_1.clone()]),
+        ] {
+            let tree = group("OR", &[c50.clone(), c50_1.clone(), other]);
+            params(&tree).expect_err(&tree);
+        }
+        for other in ["C50.0", "C50.11"] {
+            let tree = group("OR", &[c50_1.clone(), equals("diagnosis", other)]);
+            params(&tree).expect_err(&tree);
         }
     }
 

@@ -70,7 +70,7 @@ Focus understands these conditions in a query:
 | `genomic_variant` | chromosome, position, reference bases and alternate bases as in a VCF file on GRCh38, such as `chr19:44908684:T:C` | `assemblyId`, `referenceName`, `start` (the position minus 1), `referenceBases` and `alternateBases` |
 | `diagnosis` | one ICD-10 code, such as `G30.1` | `filters=ICD10:G30.1` |
 
-All conditions must hold. The task fails without a count if the query has another key, an OR of several conditions, or a second variant. It also fails if the Beacon answers with an error, takes longer than 30 seconds, or counts 0 people for a query without conditions.
+All conditions must hold. The Beacon must also count the subcodes of a diagnosis, so Focus sends an OR of `C50`, `C50.0`, `C50.1` and so on as `C50` alone. The task fails without a count if the query has another key, any other OR of several conditions, or a second variant. It also fails if the Beacon answers with an error, takes longer than 30 seconds, or counts 0 people for a query without conditions.
 
 The Beacon itself must do two things:
 
