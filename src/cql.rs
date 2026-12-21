@@ -656,6 +656,8 @@ mod test {
 
     const GRADING_LOW_GRADE: &str = r#"{"ast":{"operand":"OR","children":[{"operand":"AND","children":[{"key":"grading","operand":"OR","children":[{"key":"grading","type":"EQUALS","system":"http://dktk.dkfz.de/fhir/onco/core/CodeSystem/GradingCS","value":"L"}]}]}]},"id":"34fbeac2-6685-4e48-b531-372d8aa8589f"}"#;
 
+    const ONCOTREE_DDLS: &str = r#"{"ast":{"operand":"OR","children":[{"operand":"AND","children":[{"key":"oncotree","operand":"OR","children":[{"key":"oncotree","type":"EQUALS","system":"http://data.mskcc.org/ontologies/oncotree","value":"DDLS"}]}]}]},"id":"a4c1f0de-6b0a-4e5d-9a3c-2f7d8b1e5c42"}"#;
+
     const TNM_T_2: &str = r#"{"ast":{"operand":"OR","children":[{"operand":"AND","children":[{"key":"TNM-T","operand":"OR","children":[{"key":"TNM-T","type":"EQUALS","system":"","value":"2"}]}]}]},"id":"3cc4f25a-e086-4a09-afa1-b07ae77d7144"}"#;
 
     const ANALYSIS_METHOD_WGS: &str = r#"{"ast":{"operand":"OR","children":[{"operand":"AND","children":[{"key":"analysis_method","operand":"OR","children":[{"key":"analysis_method","type":"EQUALS","system":"http://dktk.dkfz.de/fhir/onco/core/CodeSystem/AnalysemethodeCS","value":"wgs"}]}]}]},"id":"9d1a8fd6-4b1e-4a2f-9d3e-6c1f0b7a5e21"}"#;
@@ -715,6 +717,11 @@ mod test {
             )
             .unwrap(),
             include_str!("../resources/test/result_grading_low_grade.cql").to_string()
+        );
+
+        pretty_assertions::assert_eq!(
+            generate_cql(serde_json::from_str(ONCOTREE_DDLS).unwrap(), Flavour::Dktk).unwrap(),
+            include_str!("../resources/test/result_oncotree_ddls.cql").to_string()
         );
 
         pretty_assertions::assert_eq!(
