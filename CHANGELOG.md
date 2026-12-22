@@ -1,3 +1,11 @@
+# Samply.Focus v0.29.0 2026-12-23
+
+## Major
+
+* New EUCAIM SQL schema
+* OncoTree criterion
+
+
 # Samply.Focus v0.28.1 2026-12-16
 
 ## Minor
