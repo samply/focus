@@ -28,6 +28,7 @@ pub enum EndpointType {
     BlazeAndSql,
     Sql,
     LensqlPassthrough, // endpoint is URL of a service answering LensQL itself, e.g. forager
+    AstPassthrough,    // endpoint is URL of a service answering the AST itself, e.g. MOLGENIS EMX2
 }
 
 impl fmt::Display for EndpointType {
@@ -41,6 +42,7 @@ impl fmt::Display for EndpointType {
             EndpointType::BlazeAndSql => write!(f, "blaze_and_sql"),
             EndpointType::Sql => write!(f, "sql"),
             EndpointType::LensqlPassthrough => write!(f, "lensql_passthrough"),
+            EndpointType::AstPassthrough => write!(f, "ast_passthrough"),
         }
     }
 }
@@ -246,6 +248,9 @@ impl Config {
                 "`lensql_passthrough` endpoint type does not support obfuscation.".to_string(),
             ));
         }
+        if cli_args.endpoint_type == EndpointType::AstPassthrough {
+            check_ast_passthrough(&cli_args.obfuscate, cli_args.auth_header.as_deref())?;
+        }
         let client = prepare_reqwest_client(&tls_ca_certificates)?;
         let config = Config {
             beam_proxy_url: cli_args.beam_proxy_url,
@@ -286,6 +291,23 @@ impl Config {
         };
         Ok(config)
     }
+}
+
+fn check_ast_passthrough(
+    obfuscate: &Obfuscate,
+    auth_header: Option<&str>,
+) -> Result<(), FocusError> {
+    if *obfuscate != Obfuscate::No {
+        return Err(FocusError::ConfigurationError(
+            "The endpoint type `ast-passthrough` does not obfuscate, so the store must protect small counts. Set OBFUSCATE=no to confirm.".into(),
+        ));
+    }
+    if auth_header.is_some_and(|value| HeaderValue::from_str(value).is_err()) {
+        return Err(FocusError::ConfigurationError(
+            "AUTH_HEADER has a character that a header cannot have, such as a line break.".into(),
+        ));
+    }
+    Ok(())
 }
 
 pub fn load_certificates_from_dir(
@@ -347,4 +369,23 @@ pub fn prepare_reqwest_client(certs: &Vec<Certificate>) -> Result<reqwest::Clien
     client
         .build()
         .map_err(|e| FocusError::ConfigurationError(format!("Cannot create http client: {}", e)))
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    #[test]
+    fn ast_passthrough_needs_obfuscation_off_and_a_valid_header() {
+        let check = |obfuscate, auth_header| {
+            check_ast_passthrough(&obfuscate, auth_header).map_err(|e| e.to_string())
+        };
+        assert_eq!(check(Obfuscate::No, None), Ok(()));
+        assert_eq!(check(Obfuscate::No, Some("Bearer s3cret")), Ok(()));
+        assert!(check(Obfuscate::Yes, None)
+            .unwrap_err()
+            .contains("Set OBFUSCATE=no"));
+        let error = check(Obfuscate::No, Some("Bearer s3cret\n")).unwrap_err();
+        assert!(error.contains("AUTH_HEADER") && !error.contains("s3cret"));
+    }
 }

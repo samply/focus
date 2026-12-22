@@ -1,3 +1,10 @@
+# Samply.Focus unreleased
+
+## Major
+
+* New endpoint type `ast-passthrough` that forwards AST queries to a store answering them itself, e.g. MOLGENIS EMX2
+
+
 # Samply.Focus v0.28.1 2026-12-16
 
 ## Minor

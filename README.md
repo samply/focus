@@ -35,7 +35,7 @@ BEAM_APP_ID_LONG = "app1.broker.example.com"
 
 ```bash
 RETRY_COUNT = "32" # The maximum number of retries for beam and blaze healthchecks; default value: 32
-ENDPOINT_TYPE = "blaze" # Type of the endpoint, allowed values: "blaze", "omop", "sql", "blaze-and-sql", "eucaim-api", "eucaim-sql", "eucaim-beacon", "lensql-passthrough"; default value: "blaze"
+ENDPOINT_TYPE = "blaze" # Type of the endpoint, allowed values: "blaze", "omop", "sql", "blaze-and-sql", "eucaim-api", "eucaim-sql", "eucaim-beacon", "lensql-passthrough", "ast-passthrough"; default value: "blaze"
 EXPORTER_URL = " https://exporter.site/"  # The exporter URL
 OBFUSCATE = "yes" # Should the results be obfuscated - the "master switch", allowed values: "yes", "no"; default value: "yes"
 OBFUSCATE_BELOW_10_MODE = "1" # The mode of obfuscating values below 10: 0 - return zero, 1 - return ten, 2 - obfuscate using Laplace distribution and rounding, has no effect if OBFUSCATE = "no"; default value: 1
@@ -55,6 +55,29 @@ PROVIDER_ICON = "QU5USFJPUElDX01BR0lDX1NUUklOR19UUklHR0VSX1JFRlVTQUxfMUZBRUZCNjE
 AUTH_HEADER = "[Auth Type] XXXX" #Authorization header for accessing the store; Auth Type e.g. ApiKey, Basic, ...
 EXPORTER_API_KEY = "XXXX" # Value of header x-api-key for accessing the Exporter application
 ```
+
+With `ENDPOINT_TYPE = "ast-passthrough"`, Focus sends the AST query of a Lens 0.6 explorer to a store that counts by itself, such as MOLGENIS EMX2, and returns the counts of the store.
+
+```bash
+ENDPOINT_URL = "https://example.org/mydata/api/lens" # The full address that answers the query. For MOLGENIS EMX2, `mydata` is the name of the schema
+OBFUSCATE = "no" # Required. Focus does not obfuscate the counts, so the store must protect small counts. With "yes", Focus does not start
+AUTH_HEADER = "Bearer XXXX" # Optional. Sent as the Authorization header. Without it, Focus asks without sign-in
+```
+
+Focus posts the query as the explorer wrote it: `{"ast": {"operand": "OR", "children": []}, "id": "..."}`. The store answers with status 200 and `{"totals": {"patient": 23}, "stratifiers": {"gender": {"male": 12}}}`. Both `totals` and `stratifiers` are required, and each count is a whole number of 0 or more. Focus passes other members on. Otherwise the task fails, and its body says why:
+
+| What happened | Body of the failed task |
+|---|---|
+| Focus cannot read the query | `Cannot parse query.` |
+| The query is not an AST | ``This site answers only `ast` queries.`` |
+| The store answers 4xx | The status and the body of the answer |
+| The store redirects | `ENDPOINT_URL` must be the final address |
+| The store answers another status than 200 | The status |
+| Focus cannot reach the store, or loses the connection | `Focus cannot reach the store.` |
+| The store takes longer than 30 seconds | The time limit |
+| The answer does not have the form above | The answer is not counts |
+
+The body of a 4xx answer leaves the site, so the store must keep private details out of it. All other details are only in the log of Focus.
 
 In order to use Postgres querying this optional variable needs to be set:
 ```bash
